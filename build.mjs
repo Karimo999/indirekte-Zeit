@@ -65,15 +65,23 @@ ${body}
 
 // ------------------------------------------------------------ Testversion (Einzeldatei)
 const artJs = await bundle('artefakt.js');
-writeFileSync(join(ROOT, 'dist/artefakt.html'), `<meta charset="utf-8">
+writeFileSync(join(ROOT, 'dist/artefakt.html'), `<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Indirekte Zeit</title>
 <style>
 ${css}
 </style>
+</head>
+<body>
 ${body}
 <script>
 ${artJs.replace(/<\/script/gi, '<\\/script')}
 </script>
+</body>
+</html>
 `);
 
 console.log(`Version ${VERSION}: dist/desktop/ und dist/artefakt.html gebaut`);
