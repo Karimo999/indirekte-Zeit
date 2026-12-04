@@ -64,13 +64,17 @@ function eindeutig(namen) {
   });
 }
 
-/** Speichern: eine Datei ueber „Speichern unter“, mehrere in einen gewaehlten Ordner */
-async function speichern(liste) {
-  const start = letzterOrdner() || ordnerVon(liste[0].datei.quelle.pfad);
+/**
+ * Speichern: eine Datei ueber „Speichern unter“, mehrere in einen gewaehlten Ordner.
+ * opt.art: 'bericht' fuer die Auswertungen der Zeitnachweise, sonst ergaenzte Leistungsnachweise
+ */
+async function speichern(liste, opt = {}) {
+  const bericht = opt.art === 'bericht';
+  const start = letzterOrdner() || ordnerVon(liste[0].datei.quelle.pfad || '');
   if (liste.length === 1) {
     const e = liste[0];
     const ziel = await dialog.save({
-      title: 'Ergänzte Datei speichern',
+      title: bericht ? 'Auswertung als PDF speichern' : 'Ergänzte Datei speichern',
       defaultPath: verbinden(start, e.name),
       filters: [{ name: 'PDF-Dokument', extensions: ['pdf'] }],
     });
@@ -86,7 +90,7 @@ async function speichern(liste) {
 
   const ordner = await dialog.open({
     directory: true,
-    title: `Ordner für ${liste.length} ergänzte Dateien wählen`,
+    title: bericht ? `Ordner für ${liste.length} Auswertungen (PDF) wählen` : `Ordner für ${liste.length} ergänzte Dateien wählen`,
     defaultPath: start,
   });
   if (!ordner) return null;
@@ -112,7 +116,7 @@ async function speichern(liste) {
     }
   }
   if (gespeichert.length) merkeOrdner(ordner);
-  return { gespeichert, fehler, text: `${gespeichert.length} Dateien gespeichert in ${dateiname(ordner) || ordner}` };
+  return { gespeichert, fehler, text: `${gespeichert.length} ${bericht ? 'PDFs' : 'Dateien'} gespeichert in ${dateiname(ordner) || ordner}` };
 }
 
 async function main() {
@@ -120,6 +124,7 @@ async function main() {
   try { version = await T.app.getVersion(); } catch (_) { /* egal */ }
 
   starte({
+    version,
     versionText: version ? `Version ${version}` : '',
     pdfjsQuellen: () => [{
       lib: new URL('vendor/pdf.min.mjs', document.baseURI).href,

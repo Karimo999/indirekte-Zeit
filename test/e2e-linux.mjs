@@ -6,7 +6,9 @@ import { mkdirSync, copyFileSync, rmSync, existsSync, readFileSync, writeFileSyn
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zipSync } from 'fflate';
-import { verarbeite } from '../src/engine/nachweis.js';
+import { verarbeite, seitenDaten } from '../src/engine/nachweis.js';
+import { PDFFile } from '../src/engine/file.js';
+import { istBericht } from '../src/engine/pdfneu.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = process.argv[2] || join(ROOT, 'src-tauri/target/debug/indirekte-zeit');
@@ -26,6 +28,10 @@ writeFileSync(join(ORDNER, 'Export.zip'), zipSync({
   'Export/Muster.pdf': readFileSync(join(F, '01_muster_sept.pdf')),
 }));
 writeFileSync(join(ORDNER, 'Notiz.txt'), 'kein pdf');
+// Zeitnachweis (Excel) eines Mitarbeiters in eigenem Ordner
+const EXCEL = '/tmp/indirekte-zeit-e2e/Zeitnachweise/Zeitnachweis_Mia.xlsx';
+mkdirSync(dirname(EXCEL), { recursive: true });
+copyFileSync(join(F, 'zeitnachweis_muster_mia_2026-09.xlsx'), EXCEL);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WD = 'http://127.0.0.1:4444';
@@ -53,7 +59,7 @@ try {
   await wd('POST', `${S}/window/rect`, { width: 1280, height: 800 }).catch(() => {});
   await sleep(2500);
 
-  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.5.0', 'Version aus der App');
+  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.6.0', 'Version aus der App');
   await bild('1-start.png');
   // die App merkt sich den Standort – fuer den Test immer mit Segeberg beginnen
   await js('document.getElementById("st-segeberg").click()');
@@ -143,6 +149,36 @@ try {
   await sleep(1200);
   const st2 = await js('return document.getElementById("status").textContent');
   pruefe(existsSync(neuerName + '.pdf') && st2 === 'Gespeichert als Oktober final.pdf', 'Speichern unter mit eigenem Namen (Endung ergänzt): ' + st2);
+
+  // Zeitnachweis: Auswertung als PDF speichern (Standort Segeberg: 12 Min. pro Eintrag mit Klient)
+  await js('document.getElementById("btn-leeren").click(); document.getElementById("st-segeberg").click()');
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [EXCEL]);
+  await sleep(1500);
+  pruefe((await js('return document.getElementById("btn-pdf").hidden ? "" : document.getElementById("btn-pdf").textContent')) === 'PDF speichern …', 'Knopf „PDF speichern …“ nach dem Öffnen eines Zeitnachweises');
+  const auswertung = join(ZIEL, 'Auswertung Mia');
+  await js(`window.__TAURI__.dialog.save = async (o) => { window.__speichernOpt = o; return ${JSON.stringify(auswertung)}; };`);
+  await js('document.getElementById("btn-pdf").click()');
+  await sleep(2000);
+  const st3 = await js('return document.getElementById("status").textContent');
+  const vorschlag = await js('return window.__speichernOpt ? window.__speichernOpt.defaultPath : ""');
+  pruefe(vorschlag.endsWith('/Indirekte_Zeit_Muster_Mia_2026-09.pdf'), 'Dateiname vorgeschlagen: ' + vorschlag);
+  pruefe(existsSync(auswertung + '.pdf') && st3 === 'Gespeichert als Auswertung Mia.pdf', 'Auswertung gespeichert: ' + st3);
+  if (existsSync(auswertung + '.pdf')) {
+    const pdf = new Uint8Array(readFileSync(auswertung + '.pdf'));
+    const text = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
+    pruefe(istBericht(pdf) && text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Indirekte Zeit 1.6.0'), 'Inhalt der Auswertung');
+  }
+  pruefe(readFileSync(EXCEL).equals(readFileSync(join(F, 'zeitnachweis_muster_mia_2026-09.xlsx'))), 'Zeitnachweis (Excel) unverändert');
+  await bild('7-auswertung.png');
+  // Ordner mit der Auswertung erneut ablegen: die Auswertung wird uebersprungen
+  await js('document.getElementById("btn-leeren").click()');
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [ZIEL]);
+  await sleep(2000);
+  const st4 = await js('return document.getElementById("status").textContent');
+  const z4 = await js('return [...document.querySelectorAll(".zeile")].map((z) => z.innerText.replace(/\\s*\\n+\\s*/g, " | "))');
+  pruefe(st4.includes('Auswertung von Indirekte Zeit wurde übersprungen') && z4.length === 1 && z4[0].includes('Oktober final.pdf'), 'eigene Auswertung beim Öffnen übersprungen: ' + st4);
 } catch (e) {
   fehler++;
   console.log('ABBRUCH:', e.message);

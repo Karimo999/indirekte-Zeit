@@ -33,7 +33,7 @@ const lizenzen = [
   '- Tauri (Desktop-Rahmen), MIT/Apache License 2.0',
   '- pdf.js (Vorschau), Mozilla Foundation, Apache License 2.0',
   '- fflate (ZIP), Arjun Barrett, MIT License',
-  '- Schrift Lato 2.015 (Teilmengen fuer eingetragene Werte), Łukasz Dziedzic, SIL Open Font License 1.1',
+  '- Schrift Lato 2.015 (Teilmengen fuer eingetragene Werte und Auswertungen), Łukasz Dziedzic, SIL Open Font License 1.1',
   '',
 ].join('\n');
 
@@ -65,7 +65,8 @@ ${body}
 
 // ------------------------------------------------------------ Testversion (Einzeldatei)
 const artJs = await bundle('artefakt.js');
-writeFileSync(join(ROOT, 'dist/artefakt.html'), `<title>Indirekte Zeit</title>
+writeFileSync(join(ROOT, 'dist/artefakt.html'), `<meta charset="utf-8">
+<title>Indirekte Zeit</title>
 <style>
 ${css}
 </style>

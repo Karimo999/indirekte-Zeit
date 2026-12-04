@@ -3,6 +3,8 @@
 import { unzipSync } from 'fflate';
 import { verarbeite, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '../engine/nachweis.js';
 import { leseZeitnachweis, berechneZeitnachweis } from '../engine/zeitnachweis.js';
+import { erstelleBericht, berichtDateiname } from '../engine/bericht.js';
+import { istBericht } from '../engine/pdfneu.js';
 
 export const SUFFIX = '_ergaenzt';
 
@@ -155,6 +157,7 @@ const istZeitnachweis = (d) => d.art === 'zeitnachweis';
 export function entpacken(dateien) {
   const eingaenge = [];
   const fehler = [];
+  let berichte = 0; // eigene Auswertungen (PDF) werden nicht als Leistungsnachweis gelesen
   for (const d of dateien) {
     if (/\.zip$/i.test(d.name)) {
       let inhalt;
@@ -169,21 +172,37 @@ export function entpacken(dateien) {
       for (const n of namen) {
         const name = n.split('/').pop();
         if (istErgaenzt(name)) continue;
+        if (/\.pdf$/i.test(name) && istBericht(inhalt[n])) { berichte++; continue; }
         eingaenge.push({
           name, bytes: inhalt[n], quelle: { ...d.quelle, zip: d.name, eintrag: n }, schluessel: d.schluessel + '#' + n,
           art: istExcel(name) ? 'zeitnachweis' : 'nachweis',
         });
       }
     } else if (/\.pdf$/i.test(d.name)) {
-      eingaenge.push({ ...d, art: 'nachweis' });
+      if (istBericht(d.bytes)) berichte++;
+      else eingaenge.push({ ...d, art: 'nachweis' });
     } else if (istExcel(d.name)) {
       eingaenge.push({ ...d, art: 'zeitnachweis' });
     } else {
       fehler.push(`${d.name} ist keine PDF-, Excel- oder ZIP-Datei.`);
     }
   }
-  return { eingaenge, fehler };
+  return { eingaenge, fehler, berichte };
 }
+
+/** gleiche Namen in einem Speichervorgang unterscheiden: Name.pdf, Name (2).pdf … */
+function eindeutigeNamen(namen) {
+  const zaehler = new Map();
+  return namen.map((n) => {
+    const k = n.toLowerCase();
+    const z = (zaehler.get(k) || 0) + 1;
+    zaehler.set(k, z);
+    return z === 1 ? n : n.replace(/\.pdf$/i, ` (${z}).pdf`);
+  });
+}
+
+/** Mitarbeiter-Gruppen aus Zeitnachweisen (fuer die Auswertung als PDF) */
+const zeitnachweisGruppen = (gruppen) => gruppen.filter((g) => g.quelle === 'zeitnachweis');
 
 export function starte(p) {
   const state = {
@@ -240,7 +259,7 @@ export function starte(p) {
       return;
     }
     if (!gelesen) { state.beschaeftigt = false; standardStatus(); return; }
-    const { eingaenge, fehler } = entpacken(gelesen.dateien || []);
+    const { eingaenge, fehler, berichte } = entpacken(gelesen.dateien || []);
     fehler.push(...(gelesen.fehler || []));
     let erste = null;
     let neueZeitnachweise = 0;
@@ -281,8 +300,10 @@ export function starte(p) {
     if (neueZeitnachweise && !neueNachweise) state.ansicht = 'stundenkonto';
     if (neueNachweise && !neueZeitnachweise) state.ansicht = 'nachweise';
     renderAlles();
-    if (fehler.length) status(fehler.join(' '), true);
-    else if (!eingaenge.length) status('Keine PDF- oder Excel-Dateien gefunden.', true);
+    const auswertungen = berichte ? `${berichte === 1 ? 'Eine Auswertung' : `${berichte} Auswertungen`} von Indirekte Zeit ${berichte === 1 ? 'wurde' : 'wurden'} übersprungen.` : '';
+    if (fehler.length) status([...fehler, auswertungen].filter(Boolean).join(' '), true);
+    else if (!eingaenge.length) status(auswertungen || 'Keine PDF- oder Excel-Dateien gefunden.', !auswertungen);
+    else if (auswertungen) status(auswertungen);
   }
 
   function standortSetzen(id) {
@@ -319,6 +340,10 @@ export function starte(p) {
     if (!r) { renderAlles(); return; } // abgebrochen
     for (const g of r.gespeichert) g.datei.gespeichert = g.ziel || true;
     renderAlles();
+    gespeichertMelden(r);
+  }
+
+  function gespeichertMelden(r) {
     const ok = r.gespeichert.length;
     if (r.fehler.length) {
       status(`${ok ? anzahl(ok, 'Datei', 'Dateien') + ' gespeichert. ' : ''}Nicht gespeichert: ${r.fehler.map((f) => f.text).join('; ')}`, true);
@@ -328,6 +353,44 @@ export function starte(p) {
       state.zuletzt = letzte && typeof letzte.ziel === 'string' ? letzte.ziel : null;
       $('btn-zeigen').hidden = !(p.zeigen && state.zuletzt);
     }
+  }
+
+  /** Auswertung der Zeitnachweise als PDF (eine Datei je Mitarbeiter und Monat) */
+  async function berichteSpeichern() {
+    const gruppen = zeitnachweisGruppen(mitarbeiterGruppen(state.dateien, state.standort));
+    if (!gruppen.length || state.beschaeftigt) return;
+    state.beschaeftigt = true;
+    $('btn-pdf').disabled = true;
+    status(gruppen.length > 1 ? 'PDFs werden erstellt …' : 'PDF wird erstellt …');
+    await pause();
+    let liste;
+    try {
+      const jetzt = new Date();
+      const namen = eindeutigeNamen(gruppen.map((g) => berichtDateiname(g.fachkraft, g.key.slice(g.key.lastIndexOf('|') + 1))));
+      liste = gruppen.map((g, i) => ({
+        datei: g.zeitnachweise[0].d,
+        name: namen[i],
+        daten: erstelleBericht({
+          mitarbeiter: g.fachkraft, monatText: g.monatText, stichtag: g.stichtag, indirekt: g.indirekt,
+          teile: g.zeitnachweise.map(({ d, zn }) => ({ dateiname: d.name, zeitnachweis: zn, ergebnis: d.zn })),
+          standortId: state.standort, erstellt: jetzt, programm: p.version ? `Indirekte Zeit ${p.version}` : 'Indirekte Zeit',
+        }),
+      }));
+    } catch (e) {
+      state.beschaeftigt = false;
+      renderAlles();
+      status(`Die PDF konnte nicht erstellt werden${e && e.message ? ` (${e.message})` : ''}.`, true);
+      return;
+    }
+    let r;
+    try {
+      r = await p.speichern(liste, { art: 'bericht' });
+    } catch (e) {
+      r = { gespeichert: [], fehler: [{ text: (e && e.message) || String(e) }] };
+    }
+    state.beschaeftigt = false;
+    renderAlles();
+    if (r) gespeichertMelden(r);
   }
 
   // ---------------------------------------------------------------- Darstellung
@@ -390,12 +453,19 @@ export function starte(p) {
     renderSpeichern();
   }
 
-  function renderSpeichern() {
+  function renderSpeichern(gruppen) {
     const offen = offeneDateien().length;
     const btn = $('btn-speichern');
     btn.disabled = !offen || state.beschaeftigt;
     const punkte = p.speichernMitDialog ? ' …' : '';
     btn.textContent = (offen > 1 ? `${offen} Dateien speichern` : 'Speichern') + punkte;
+    if (gruppen) {
+      const n = zeitnachweisGruppen(gruppen).length;
+      const pdf = $('btn-pdf');
+      pdf.hidden = !n || state.ansicht !== 'stundenkonto';
+      pdf.disabled = state.beschaeftigt;
+      pdf.textContent = (n > 1 ? `${n} PDFs speichern` : 'PDF speichern') + punkte;
+    }
   }
 
   // ---------------------------------------------------------------- Reiter
@@ -542,6 +612,7 @@ export function starte(p) {
     $('btn-oeffnen').hidden = leer;
     $('btn-leeren').hidden = leer;
     $('btn-speichern').hidden = leer || state.ansicht !== 'nachweise';
+    $('btn-pdf').hidden = true;
     renderStandort();
     let gruppen = [];
     if (!leer) {
@@ -557,7 +628,7 @@ export function starte(p) {
         renderDetail();
       }
     }
-    renderSpeichern();
+    renderSpeichern(gruppen);
     standardStatus(gruppen);
   }
 
@@ -680,6 +751,7 @@ export function starte(p) {
     $(a === 'nachweise' ? 'tab-nachweise' : 'tab-stundenkonto').focus();
   });
   $('btn-speichern').addEventListener('click', speichern);
+  $('btn-pdf').addEventListener('click', berichteSpeichern);
   $('btn-leeren').addEventListener('click', () => {
     state.dateien = [];
     state.auswahl = null;
@@ -702,7 +774,7 @@ export function starte(p) {
     if (!mod) return;
     const k = e.key.toLowerCase();
     if (k === 'o') { e.preventDefault(); oeffnen(); }
-    if (k === 's') { e.preventDefault(); if (state.ansicht === 'nachweise') speichern(); }
+    if (k === 's') { e.preventDefault(); if (state.ansicht === 'nachweise') speichern(); else berichteSpeichern(); }
   });
 
   if (window.ResizeObserver) {

@@ -71,6 +71,7 @@ function herunterladen(name, bytes, typ) {
 }
 
 starte({
+  version: __VERSION__,
   versionText: `Testversion ${__VERSION__}`,
   pdfjsQuellen: () => [
     { lib: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS}/legacy/build/pdf.min.mjs`, worker: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS}/legacy/build/pdf.worker.min.mjs` },
@@ -120,7 +121,8 @@ starte({
       cb.ablegen(() => ausDrop(dt));
     });
   },
-  async speichern(liste) {
+  async speichern(liste, opt = {}) {
+    const bericht = opt.art === 'bericht';
     const dl = await downloads();
     let name, daten, typ;
     if (liste.length === 1) {
@@ -130,7 +132,7 @@ starte({
     } else {
       const inhalt = {};
       for (const e of liste) inhalt[e.name] = [e.daten, { level: 0 }];
-      name = 'Leistungsnachweise_ergaenzt.zip';
+      name = bericht ? 'Indirekte_Zeit_Auswertungen.zip' : 'Leistungsnachweise_ergaenzt.zip';
       daten = zipSync(inhalt);
       typ = 'application/zip';
     }
@@ -144,7 +146,7 @@ starte({
     return {
       gespeichert: liste.map((e) => ({ datei: e.datei, ziel: true })),
       fehler: [],
-      text: liste.length === 1 ? `Heruntergeladen: ${name}` : `${liste.length} Dateien als ZIP heruntergeladen`,
+      text: liste.length === 1 ? `Heruntergeladen: ${name}` : `${liste.length} ${bericht ? 'PDFs' : 'Dateien'} als ZIP heruntergeladen`,
     };
   },
 });

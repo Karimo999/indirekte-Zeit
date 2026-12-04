@@ -4,7 +4,7 @@
 //   Pinneberg: 20 % der Stunden je Klient, Obergrenze (3 Std./Woche, 13,02 Std./Monat) je Klient
 //              und zusaetzlich fuer den Mitarbeiter insgesamt
 import { leseXlsx } from './xlsx.js';
-import { Tag, DE, standortById, anwesenheitstage, pinnebergGrenze } from './nachweis.js';
+import { Tag, DE, rhu, standortById, anwesenheitstage, pinnebergGrenze } from './nachweis.js';
 
 const norm = (v) => String(v ?? '').trim().toLowerCase().replace(/[:.]+$/, '').replace(/\s+/g, ' ');
 const leer = (v) => v === undefined || v === null || String(v).trim() === '';
@@ -37,14 +37,31 @@ const KOPF = {
   klient: ['klient', 'klientin', 'klient/in', 'klient*in', 'klienten', 'junger mensch'],
   arbeitszeit: ['arbeitszeit', 'zeit', 'uhrzeit', 'zeitraum'],
   kommentar: ['kommentar', 'bemerkung', 'bemerkungen'],
+  nacht: ['nachtanteil', 'nacht', 'nachtstunden'],
+  pause: ['pause', 'pausen', 'pausenzeit'],
 };
+
+/** Zahl oder Text aus einer Zelle als Anzeige-Text (Stunden mit zwei Nachkommastellen) */
+function zellText(v) {
+  if (leer(v)) return '';
+  if (typeof v === 'number') return DE.format(Math.round(v * 100));
+  return String(v).replace(/\s+/g, ' ').trim();
+}
+/** Excel-Datumszahl oder Text als Text */
+function datumText(v) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) return String(excelDatum(v));
+  return zellText(v);
+}
 
 function interpretieren(zeilen) {
   let kopf = null;
   for (const z of zeilen) {
     const n = z.werte.map(norm);
     const finde = (namen) => n.findIndex((x) => namen.includes(x));
-    const k = { nr: z.nr, datum: finde(KOPF.datum), stunden: finde(KOPF.stunden), klient: finde(KOPF.klient), arbeitszeit: finde(KOPF.arbeitszeit), kommentar: finde(KOPF.kommentar) };
+    const k = {
+      nr: z.nr, datum: finde(KOPF.datum), stunden: finde(KOPF.stunden), klient: finde(KOPF.klient),
+      arbeitszeit: finde(KOPF.arbeitszeit), kommentar: finde(KOPF.kommentar), nacht: finde(KOPF.nacht), pause: finde(KOPF.pause),
+    };
     if (k.datum >= 0 && k.stunden >= 0 && k.klient >= 0) { kopf = k; break; }
   }
   if (!kopf) return null;
@@ -72,18 +89,27 @@ function interpretieren(zeilen) {
   }
 
   const eintraege = [];
+  let ende = null; // Zeile „Übersicht“ oder „Unterschrift“ unter der Tabelle
   for (const z of zeilen) {
     if (z.nr <= kopf.nr) continue;
-    if (norm(z.werte[0]).startsWith('übersicht') || norm(z.werte[0]).startsWith('unterschrift')) break;
+    const erste = norm(z.werte[0]);
+    if (erste.startsWith('übersicht') || erste.startsWith('unterschrift')) { ende = z.nr; break; }
     const tag = alsTag(z.werte[kopf.datum]);
     if (!tag) continue;
-    let minuten = alsMinuten(z.werte[kopf.stunden]);
-    if (minuten === null && kopf.arbeitszeit >= 0) minuten = DE.parseTimeRange(String(z.werte[kopf.arbeitszeit] ?? ''));
+    const roh = z.werte[kopf.stunden];
+    let minuten = alsMinuten(roh);
+    const arbeitszeit = kopf.arbeitszeit >= 0 ? zellText(z.werte[kopf.arbeitszeit]) : '';
+    if (minuten === null && arbeitszeit) minuten = DE.parseTimeRange(arbeitszeit);
     eintraege.push({
       tag,
       minuten: minuten || 0,
+      // Stunden wie im Zeitnachweis (fuer die Anzeige; 4,494 bleibt 4,49 und wird nicht auf Minuten gerundet)
+      stunden: typeof roh === 'number' && Number.isFinite(roh) ? roh : (minuten || 0) / 60,
       klient: leer(z.werte[kopf.klient]) ? '' : String(z.werte[kopf.klient]).trim(),
       kommentar: kopf.kommentar >= 0 && !leer(z.werte[kopf.kommentar]) ? String(z.werte[kopf.kommentar]).trim() : '',
+      arbeitszeit,
+      nacht: kopf.nacht >= 0 ? zellText(z.werte[kopf.nacht]) : '',
+      pause: kopf.pause >= 0 ? zellText(z.werte[kopf.pause]) : '',
     });
   }
   if (!eintraege.length) return null;
@@ -91,7 +117,21 @@ function interpretieren(zeilen) {
   if (!von) von = sortiert[0];
   if (!bis) bis = sortiert[sortiert.length - 1];
   const imZeitraum = eintraege.filter((e) => e.tag.key >= von.key && e.tag.key <= bis.key);
-  return { mitarbeiter, von, bis, zeitraum: `${von} - ${bis}`, eintraege: imZeitraum };
+  return {
+    mitarbeiter, von, bis, zeitraum: `${von} - ${bis}`, eintraege: imZeitraum,
+    unterschrift: ende === null ? null : unterschriftLesen(zeilen, ende),
+  };
+}
+
+/** Zeile unter „Unterschrift“, z. B. „29.10.2026, Muster, Max“ (Datum und Name der elektronischen Unterschrift) */
+function unterschriftLesen(zeilen, abZeile) {
+  const i = zeilen.findIndex((z) => z.nr >= abZeile && norm(z.werte[0]).startsWith('unterschrift'));
+  if (i < 0) return null;
+  const nr = zeilen[i].nr;
+  const z = zeilen.slice(i + 1).find((x) => x.nr <= nr + 6 && x.werte.some((v) => !leer(v)));
+  if (!z || z.nr > nr + 6) return null;
+  const text = z.werte.filter((v) => !leer(v)).map((v) => (typeof v === 'number' ? datumText(v) : String(v).trim())).join(' ');
+  return text || null;
 }
 
 /**
@@ -110,6 +150,13 @@ export function leseZeitnachweis(bytes) {
     if (r) return r;
   }
   return { fehler: 'In dieser Excel-Datei wurde kein Zeitnachweis erkannt (es fehlen die Spalten „Datum“, „Stunden“ und „Klient“).' };
+}
+
+/** Regel fuer Zeitnachweise in einem Satz (fuer die Auswertung als PDF) */
+export function regelZeitnachweis(standortId) {
+  return standortById(standortId).id === 'pinneberg'
+    ? '20 % der Stunden je Klient, höchstens 3 Std. pro Woche und 13,02 Std. im Monat. Die Obergrenze gilt je Klient und für den Mitarbeiter insgesamt.'
+    : '12 Minuten pro Eintrag mit Klient.';
 }
 
 /** Indirekte Stunden aus einem gelesenen Zeitnachweis, je Klient nach den Regeln des Standorts */
@@ -135,7 +182,10 @@ export function berechneZeitnachweis(zn, standortId) {
       // jeder Eintrag mit Klient ist ein Einsatz
       ind = { centi: liste.length * 20, formel: `${liste.length} ${liste.length === 1 ? 'Eintrag' : 'Einträge'} × 12 Min.` };
     } else ind = st.berechne(n, direkt);
-    klienten.push({ name, eintraege: liste.length, tage: anwesenheitstage(n).length, direkt, indirekt: ind.centi, formel: ind.formel });
+    klienten.push({
+      name, eintraege: liste.length, tage: anwesenheitstage(n).length, direkt, indirekt: ind.centi, formel: ind.formel,
+      gekappt: st.id === 'pinneberg' && ind.centi < rhu(direkt, 5),
+    });
   }
   klienten.sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const direkt = klienten.reduce((s, k) => s + k.direkt, 0);

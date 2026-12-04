@@ -15,3 +15,6 @@ tools/testgen/data_*.json
 tools/testgen/__pycache__/
 # echte Zeitnachweise aus Kilanka (Namen von Mitarbeitern und Klienten) niemals einchecken
 *_bis_*.xlsx
+
+# lokale Testdaten (echte Dateien aus Kilanka)
+test/lokal/

@@ -34,6 +34,10 @@ zwei Nachkommastellen, kaufmännisch gerundet.
    - Aus Leistungsnachweisen zählt die betreuende Fachkraft im Nachweis. Ist für denselben Mitarbeiter und
      Monat auch ein Zeitnachweis geladen, zählt nur der Zeitnachweis. Derselbe Nachweis in mehreren Dateien
      zählt einmal.
+   - **PDF speichern …** (unten rechts, nur bei Zeitnachweisen) erstellt je Mitarbeiter und Monat eine
+     Auswertung als PDF: Ergebnis mit den Buchungswerten, Berechnung je Klient und alle Einträge des
+     Zeitnachweises (Einträge ohne Klient grau). Name: `Indirekte_Zeit_<Mitarbeiter>_<Jahr-Monat>.pdf`. Solche Auswertungen liest die App beim Öffnen nicht
+     als Leistungsnachweis ein.
 
 Kilanka lässt von außen keine Buchungen zu (API und Applets können nur lesen), deshalb ist dieser Schritt
 manuell: eine Buchung pro Mitarbeiter und Monat.
@@ -77,18 +81,19 @@ können installierte Apps keine Updates mehr annehmen und müssen einmal neu ins
 
 ```bash
 npm install
-npm test          # Rechnung und PDF-Eintragung an allen Testfällen (beide Standorte)
+npm test          # Rechnung, PDF-Eintragung und Auswertungen an allen Testfällen (beide Standorte)
 npm run build     # Oberfläche -> dist/desktop (App) und dist/artefakt.html (Testversion im Browser)
 npm run tauri dev # App lokal starten (braucht Rust)
 ```
 
 | Pfad | Inhalt |
 |---|---|
-| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung |
+| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung, Zeitnachweise (`zeitnachweis.js`), Auswertung als PDF (`bericht.js`) |
 | `src/app/` | Oberfläche (`ui.js`), Anbindung an die Desktop-App (`desktop.js`) und Testversion (`artefakt.js`) |
 | `src-tauri/` | Desktop-Rahmen (Tauri): Dateien lesen und schreiben, Updates |
 | `test/` | Testfälle (Nachbauten des Kilanka-Layouts) und erwartete Werte |
 | `tools/testgen/` | Erzeugt die Testfälle mit Typst |
+| `tools/schriften/` | Erzeugt die Schrift für die Auswertungen (`src/engine/berichtSchrift.js`, Lato, Teilmenge) |
 | `.github/workflows/` | Tests und Release-Build |
 
 Neuer Standort: in `STANDORTE` einen Eintrag mit `id`, `name`, `kurz` und `berechne(n, direktCenti)`

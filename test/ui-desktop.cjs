@@ -45,7 +45,7 @@ const DATEIEN = {
 const ORDNER = { 'C:\\Users\\Moritz\\Downloads\\Kilanka': ['C:\\Users\\Moritz\\Downloads\\Kilanka\\A.pdf', 'C:\\Users\\Moritz\\Downloads\\Kilanka\\B.pdf'] };
 
 function mock({ dateien, ordner }) {
-  const m = { aufrufe: [], geschrieben: [], auswahl: [], drag: null, update: null, neustart: 0 };
+  const m = { aufrufe: [], geschrieben: [], auswahl: [], drag: null, update: null, neustart: 0, dateien };
   window.__mock = m;
   const ab = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
   window.__TAURI__ = {
@@ -58,12 +58,12 @@ function mock({ dateien, ordner }) {
           if (!args.ordner) throw 'ohne gewählten Ordner wird nicht gespeichert';
           if (args.ordner.startsWith('C:\\Gesperrt')) throw 'keine Schreibberechtigung';
           const ziel = args.ordner + '\\' + args.relativ.split('/').join('\\');
-          m.geschrieben.push({ ziel, bytes: args.daten.length, kopf: String.fromCharCode(...args.daten.slice(0, 5)) });
+          m.geschrieben.push({ ziel, bytes: args.daten.length, kopf: String.fromCharCode(...args.daten.slice(0, 5)), daten: m.datenMerken ? args.daten : undefined });
           return ziel;
         }
         if (cmd === 'schreiben_als') {
           if (args.ziel.startsWith('C:\\Gesperrt')) throw 'keine Schreibberechtigung';
-          m.geschrieben.push({ ziel: args.ziel, bytes: args.daten.length, kopf: String.fromCharCode(...args.daten.slice(0, 5)), als: true });
+          m.geschrieben.push({ ziel: args.ziel, bytes: args.daten.length, kopf: String.fromCharCode(...args.daten.slice(0, 5)), als: true, daten: m.datenMerken ? args.daten : undefined });
           return args.ziel;
         }
         if (cmd === 'vorhandene_dateien') return args.namen.filter((n) => (m.vorhanden || []).includes(n));
@@ -302,6 +302,34 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     console.log('RECHNUNG: ' + rx.join(' || '));
     pruefe(rx.length === 2 && rx[0] === 'Kind, Anton | 6 Einträge × 12 Min. | 1,20 Std.' && rx[1] === 'Kind, Berta | 3 Einträge × 12 Min. | 0,60 Std.' && mdx.includes('3 Einträge ohne Klient'), 'Aufschlüsselung je Klient');
     await page.screenshot({ path: path.join(OUT, `${schema}-9-zeitnachweis.png`) });
+
+    // Auswertung als PDF: eine Datei -> „Speichern unter“ mit Vorschlag
+    pruefe(await page.isVisible('#btn-pdf') && (await page.textContent('#btn-pdf')) === 'PDF speichern …', 'Knopf „PDF speichern …“ im Reiter Stundenkonto');
+    await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Documents\\Auswertung_Mia.pdf', geschrieben: [], datenMerken: true }); });
+    await page.click('#btn-pdf');
+    await page.waitForTimeout(900);
+    m = await page.evaluate(() => window.__mock);
+    const pd = m.auswahl[m.auswahl.length - 1];
+    pruefe(pd.title === 'Auswertung als PDF speichern' && pd.defaultPath.endsWith('\\Indirekte_Zeit_Muster_Mia_2026-09.pdf'), `Speichern-Dialog mit Dateinamen (${pd.defaultPath})`);
+    pruefe(m.geschrieben.length === 1 && m.geschrieben[0].als && m.geschrieben[0].kopf === '%PDF-', 'Auswertung als PDF geschrieben');
+    pruefe((await page.textContent('#status')) === 'Gespeichert als Auswertung_Mia.pdf' && await page.isVisible('#btn-zeigen'), 'Status und „Im Ordner zeigen“ nach dem Speichern');
+    if (m.geschrieben[0] && m.geschrieben[0].daten) {
+      const pdf = Uint8Array.from(m.geschrieben[0].daten);
+      fs.writeFileSync(path.join(OUT, `${schema}-auswertung.pdf`), pdf);
+      const { PDFFile } = await import('../src/engine/file.js');
+      const { seitenDaten } = await import('../src/engine/nachweis.js');
+      const text = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
+      pruefe(text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Kind, Berta') && text.includes('Indirekte Zeit 1.1.0'), 'Inhalt der Auswertung (Name, Wert, Klienten, Version)');
+      // eigene Auswertung erneut abgelegt: wird uebersprungen
+      await page.evaluate((b64) => { window.__mock.dateien['C:\\Users\\Moritz\\Documents\\Auswertung_Mia.pdf'] = b64; }, Buffer.from(pdf).toString('base64'));
+      await ablegen(page, ['C:\\Users\\Moritz\\Documents\\Auswertung_Mia.pdf']);
+      await page.waitForTimeout(600);
+      pruefe((await page.textContent('#status')).includes('Auswertung von Indirekte Zeit wurde übersprungen') && (await page.textContent('#anz-nachweise')) === '0', 'eigene Auswertung wird nicht als Leistungsnachweis gelesen');
+    }
+    await page.evaluate(() => { window.__mock.datenMerken = false; });
+    await page.click('#tab-nachweise');
+    pruefe(await page.isHidden('#btn-pdf'), 'kein PDF-Knopf im Reiter Leistungsnachweise');
+    await page.click('#tab-stundenkonto');
     await page.click('#st-pinneberg');
     await page.waitForTimeout(300);
     zx = await zeilen(page);
@@ -329,6 +357,16 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     pruefe(zx.filter((z) => z.startsWith('Schulbegleiter, Max | September 2026')).length === 1 && zx[maxZeile].includes('Zeitnachweis') && zx[maxZeile].includes('0,60'), 'Zeitnachweis ersetzt die Werte aus dem Leistungsnachweis');
     await page.click(`.zeile >> nth=${maxZeile}`);
     pruefe((await page.textContent('#ma-detail')).includes('Gezählt wird nur der Zeitnachweis'), 'Hinweis auf den ersetzten Leistungsnachweis');
+    // mehrere Zeitnachweise: eine Auswertung je Mitarbeiter und Monat in einen gewaehlten Ordner
+    pruefe((await page.textContent('#btn-pdf')) === '2 PDFs speichern …', `Knopf „${await page.textContent('#btn-pdf')}“`);
+    await page.evaluate(() => { Object.assign(window.__mock, { ordnerWahl: 'C:\\Users\\Moritz\\Documents\\Auswertungen', vorhanden: [], geschrieben: [] }); });
+    await page.keyboard.press('Control+s');
+    await page.waitForTimeout(900);
+    m = await page.evaluate(() => window.__mock);
+    console.log('AUSWERTUNGEN:\n' + m.geschrieben.map((g) => `${g.ziel} (${g.bytes} B, ${g.kopf})`).join('\n'));
+    pruefe(m.auswahl[m.auswahl.length - 1].title === 'Ordner für 2 Auswertungen (PDF) wählen', 'Ordnerdialog für die Auswertungen');
+    pruefe(m.geschrieben.length === 2 && m.geschrieben.map((g) => g.ziel).join('|') === 'C:\\Users\\Moritz\\Documents\\Auswertungen\\Indirekte_Zeit_Muster_Mia_2026-09.pdf|C:\\Users\\Moritz\\Documents\\Auswertungen\\Indirekte_Zeit_Schulbegleiter_Max_2026-09.pdf', 'zwei Auswertungen mit Namen je Mitarbeiter und Monat (Strg+S)');
+    pruefe(m.geschrieben.every((g) => g.kopf === '%PDF-') && (await page.textContent('#status')) === '2 PDFs gespeichert in Auswertungen', 'Status nach dem Speichern der Auswertungen');
 
     // schmales Fenster
     await page.setViewportSize({ width: 820, height: 560 });
