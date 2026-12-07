@@ -6,13 +6,20 @@
 # Neue Version veroeffentlichen:
 #   1. "version" in package.json erhoehen (z. B. 1.1.0 -> 1.2.0) und committen
 #   2. Tag setzen und pushen:  git tag v1.2.0 && git push origin v1.2.0
-#      oder auf GitHub: Actions -> Release -> "Run workflow"
+#      oder auf GitHub: Actions -> Release -> "Run workflow" (dort bei langen Wartezeiten fuer den
+#      Mac-Build "macos-15-intel" waehlen)
 name: Release
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mac:
+        description: 'Rechner für den Mac-Build (macos-15-intel, wenn macos-latest lange wartet)'
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-15-intel]
 
 permissions:
   contents: write
@@ -84,7 +91,8 @@ jobs:
       matrix:
         include:
           - name: Mac
-            os: macos-latest
+            # universelle App (Apple Silicon und Intel) – baut auch auf einem Intel-Rechner
+            os: ${{ inputs.mac || 'macos-latest' }}
             args: --target universal-apple-darwin --bundles app,dmg
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Windows
