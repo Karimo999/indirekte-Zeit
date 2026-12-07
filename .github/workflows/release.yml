@@ -152,6 +152,7 @@ jobs:
             }
             if (latest.version.replace(/^v/, '') !== process.env.VERSION) { core.setFailed('latest.json hat eine falsche Version.'); return; }
             // Indirekte-Zeit-Windows.exe und Indirekte-Zeit-Mac.dmg mit kurzer Anleitung
-            if (!(await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id }))) return;
-            await github.rest.repos.updateRelease({ owner, repo, release_id, draft: false, make_latest: 'true' });
+            const tag = `v${process.env.VERSION}`;
+            if (!(await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id, tag }))) return;
+            await github.rest.repos.updateRelease({ owner, repo, release_id, tag_name: tag, draft: false, make_latest: 'true' });
             core.info(`Version ${process.env.VERSION} ist veröffentlicht.`);

@@ -22,6 +22,12 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const { data: release } = await github.rest.repos.getLatestRelease(context.repo);
-            core.info(`Release ${release.tag_name}`);
-            await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id: release.id });
+            const { owner, repo } = context.repo;
+            const { data: release } = await github.rest.repos.getLatestRelease({ owner, repo });
+            // Version aus latest.json: daraus der Tag (v1.7.0), falls das Release noch keinen richtigen hat
+            const json = release.assets.find((a) => a.name === 'latest.json');
+            const { data } = await github.rest.repos.getReleaseAsset({ owner, repo, asset_id: json.id, headers: { accept: 'application/octet-stream' } });
+            const version = JSON.parse(Buffer.from(data).toString('utf8')).version.replace(/^v/, '');
+            const tag = `v${version}`;
+            core.info(`Release ${release.name}: Tag ${release.tag_name} -> ${tag}`);
+            await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id: release.id, tag });

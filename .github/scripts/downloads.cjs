@@ -7,7 +7,9 @@ const KOPIEN = [
   { name: 'Indirekte-Zeit-Mac.dmg', quelle: /_universal\.dmg$/i, typ: 'application/x-apple-diskimage' },
 ];
 
-module.exports = async ({ github, context, core, release_id }) => {
+// tag: Name des Tags (v1.7.0). Wird beim Aendern mitgegeben – sonst setzt GitHub bei Entwuerfen
+// einen Platzhalter („untagged-…“) und das Release bekommt keinen richtigen Tag.
+module.exports = async ({ github, context, core, release_id, tag }) => {
   const { owner, repo } = context.repo;
   const assets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id, per_page: 100 });
   for (const k of KOPIEN) {
@@ -51,6 +53,6 @@ module.exports = async ({ github, context, core, release_id }) => {
     '',
     '<sub>Die übrigen Dateien unten braucht man nicht – sie sind für die automatischen Updates.</sub>',
   ].join('\n');
-  await github.rest.repos.updateRelease({ owner, repo, release_id, body });
+  await github.rest.repos.updateRelease({ owner, repo, release_id, body, ...(tag ? { tag_name: tag } : {}) });
   return true;
 };
