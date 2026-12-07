@@ -34,9 +34,13 @@ zwei Nachkommastellen, kaufmännisch gerundet.
    - Aus Leistungsnachweisen zählt die betreuende Fachkraft im Nachweis. Ist für denselben Mitarbeiter und
      Monat auch ein Zeitnachweis geladen, zählt nur der Zeitnachweis. Derselbe Nachweis in mehreren Dateien
      zählt einmal.
-   - **PDF speichern …** (unten rechts, nur bei Zeitnachweisen) erstellt je Mitarbeiter und Monat eine
-     Auswertung als PDF: Ergebnis mit den Buchungswerten, Berechnung je Klient und alle Einträge des
-     Zeitnachweises (Einträge ohne Klient grau). Name: `Indirekte_Zeit_<Mitarbeiter>_<Jahr-Monat>.pdf`. Solche Auswertungen liest die App beim Öffnen nicht
+   - **PDF speichern …** (unten rechts, nur bei Zeitnachweisen) erstellt eine Auswertung als PDF: Ergebnis
+     mit den Buchungswerten, Berechnung je Klient und alle Einträge des Zeitnachweises (Einträge ohne Klient
+     grau). Name: `Indirekte_Zeit_<Mitarbeiter>_<Jahr-Monat>.pdf`.
+   - Bei mehreren Mitarbeitern fragt die App, wie gespeichert wird: **Eine PDF mit allen Mitarbeitern**
+     (Liste mit Name, Zeitraum, Stichtag, Bemerkung und Buchungswert, ohne Einzelaufstellung;
+     `Indirekte_Zeit_Liste_<Jahr-Monat>.pdf`) oder **Je Mitarbeiter eine PDF, als ZIP** (die ausführlichen
+     Auswertungen; `Indirekte_Zeit_Auswertungen_<Jahr-Monat>.zip`). Solche Auswertungen liest die App beim Öffnen nicht
      als Leistungsnachweis ein.
 
 Kilanka lässt von außen keine Buchungen zu (API und Applets können nur lesen), deshalb ist dieser Schritt

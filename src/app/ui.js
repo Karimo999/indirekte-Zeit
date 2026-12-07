@@ -1,9 +1,9 @@
 // Oberflaeche von „Indirekte Zeit“ – gemeinsam fuer die Desktop-App und die Testversion im Browser.
 // Plattformabhaengiges (Dateien oeffnen/speichern, Updates) kommt ueber das Objekt `p`.
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { verarbeite, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '../engine/nachweis.js';
 import { leseZeitnachweis, berechneZeitnachweis } from '../engine/zeitnachweis.js';
-import { erstelleBericht, berichtDateiname } from '../engine/bericht.js';
+import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname } from '../engine/bericht.js';
 import { istBericht } from '../engine/pdfneu.js';
 
 export const SUFFIX = '_ergaenzt';
@@ -247,6 +247,7 @@ export function starte(p) {
 
   // ---------------------------------------------------------------- Dateien
   async function hinzufuegen(laden) {
+    if (auswahlFertig) return; // erst die Auswahl beantworten
     if (state.beschaeftigt) return;
     state.beschaeftigt = true;
     status('Dateien werden gelesen …');
@@ -355,27 +356,81 @@ export function starte(p) {
     }
   }
 
-  /** Auswertung der Zeitnachweise als PDF (eine Datei je Mitarbeiter und Monat) */
+  // ---------------------------------------------------------------- Auswertungen als PDF
+  const monatVon = (g) => g.key.slice(g.key.lastIndexOf('|') + 1); // „2026-09“
+  const programmText = () => (p.version ? `Indirekte Zeit ${p.version}` : 'Indirekte Zeit');
+
+  /** ausfuehrliche Auswertung eines Mitarbeiters (ein Monat): Berechnung und alle Eintraege */
+  const berichtFuer = (g, jetzt) => erstelleBericht({
+    mitarbeiter: g.fachkraft, monatText: g.monatText, stichtag: g.stichtag, indirekt: g.indirekt,
+    teile: g.zeitnachweise.map(({ d, zn }) => ({ dateiname: d.name, zeitnachweis: zn, ergebnis: d.zn })),
+    standortId: state.standort, erstellt: jetzt, programm: programmText(),
+  });
+
+  /** Liste aller Mitarbeiter: nur Name, Zeitraum, Stichtag, Bemerkung und Buchungswert */
+  const listeFuer = (gruppen, jetzt) => erstelleListe({
+    zeilen: gruppen.map((g) => ({
+      mitarbeiter: g.fachkraft, monat: monatVon(g), monatText: g.monatText, stichtag: g.stichtag, indirekt: g.indirekt,
+      zeitraeume: g.zeitnachweise.map(({ zn }) => ({ von: zn.von, bis: zn.bis })),
+    })),
+    zeitnachweise: gruppen.reduce((s, g) => s + g.zeitnachweise.length, 0),
+    standortId: state.standort, erstellt: jetzt, programm: programmText(),
+  });
+
+  // Auswahl bei mehreren Mitarbeitern: eine Liste (PDF) oder je Mitarbeiter eine Auswertung (ZIP)
+  let auswahlFertig = null;
+  function auswahlSchliessen(art) {
+    if (!auswahlFertig) return;
+    $('auswahl').hidden = true;
+    const fertig = auswahlFertig;
+    auswahlFertig = null;
+    fertig(art);
+  }
+  function artWaehlen(text) {
+    $('auswahl-text').textContent = text;
+    $('auswahl').hidden = false;
+    $(speicher.get('berichtArt') === 'zip' ? 'auswahl-zip' : 'auswahl-liste').focus();
+    return new Promise((fertig) => { auswahlFertig = fertig; });
+  }
+
+  /** Auswertung der Zeitnachweise speichern (bei mehreren Mitarbeitern mit Auswahl) */
   async function berichteSpeichern() {
     const gruppen = zeitnachweisGruppen(mitarbeiterGruppen(state.dateien, state.standort));
-    if (!gruppen.length || state.beschaeftigt) return;
+    if (!gruppen.length || state.beschaeftigt || auswahlFertig) return;
+    let art = 'einzeln';
+    if (gruppen.length > 1) {
+      const personen = new Set(gruppen.map((g) => g.fachkraft)).size;
+      let text = `${personen} Mitarbeiter`;
+      if (personen === 1) text = `${gruppen[0].fachkraft}, ${gruppen.length} Monate`;
+      else if (personen < gruppen.length) text = `${personen} Mitarbeiter, ${gruppen.length} Buchungen`;
+      art = await artWaehlen(text);
+      if (!art) return;
+      speicher.set('berichtArt', art);
+    }
     state.beschaeftigt = true;
     $('btn-pdf').disabled = true;
-    status(gruppen.length > 1 ? 'PDFs werden erstellt …' : 'PDF wird erstellt …');
+    status(art === 'zip' ? 'PDFs werden erstellt …' : 'PDF wird erstellt …');
     await pause();
-    let liste;
+    let eintrag;
+    let titel;
     try {
       const jetzt = new Date();
-      const namen = eindeutigeNamen(gruppen.map((g) => berichtDateiname(g.fachkraft, g.key.slice(g.key.lastIndexOf('|') + 1))));
-      liste = gruppen.map((g, i) => ({
-        datei: g.zeitnachweise[0].d,
-        name: namen[i],
-        daten: erstelleBericht({
-          mitarbeiter: g.fachkraft, monatText: g.monatText, stichtag: g.stichtag, indirekt: g.indirekt,
-          teile: g.zeitnachweise.map(({ d, zn }) => ({ dateiname: d.name, zeitnachweis: zn, ergebnis: d.zn })),
-          standortId: state.standort, erstellt: jetzt, programm: p.version ? `Indirekte Zeit ${p.version}` : 'Indirekte Zeit',
-        }),
-      }));
+      const datei = gruppen[0].zeitnachweise[0].d;
+      const monate = gruppen.map(monatVon);
+      if (art === 'einzeln') {
+        const g = gruppen[0];
+        eintrag = { datei, name: berichtDateiname(g.fachkraft, monatVon(g)), daten: berichtFuer(g, jetzt) };
+        titel = 'Auswertung als PDF speichern';
+      } else if (art === 'liste') {
+        eintrag = { datei, name: listeDateiname(monate), daten: listeFuer(gruppen, jetzt) };
+        titel = 'Liste aller Mitarbeiter als PDF speichern';
+      } else {
+        const namen = eindeutigeNamen(gruppen.map((g) => berichtDateiname(g.fachkraft, monatVon(g))));
+        const inhalt = {};
+        gruppen.forEach((g, i) => { inhalt[namen[i]] = berichtFuer(g, jetzt); });
+        eintrag = { datei, name: sammlungDateiname(monate), daten: zipSync(inhalt, { mtime: jetzt }) };
+        titel = 'Auswertungen als ZIP speichern';
+      }
     } catch (e) {
       state.beschaeftigt = false;
       renderAlles();
@@ -384,7 +439,7 @@ export function starte(p) {
     }
     let r;
     try {
-      r = await p.speichern(liste, { art: 'bericht' });
+      r = await p.speichern([eintrag], { art: 'bericht', titel });
     } catch (e) {
       r = { gespeichert: [], fehler: [{ text: (e && e.message) || String(e) }] };
     }
@@ -464,7 +519,7 @@ export function starte(p) {
       const pdf = $('btn-pdf');
       pdf.hidden = !n || state.ansicht !== 'stundenkonto';
       pdf.disabled = state.beschaeftigt;
-      pdf.textContent = (n > 1 ? `${n} PDFs speichern` : 'PDF speichern') + punkte;
+      pdf.textContent = `PDF speichern${n > 1 ? ' …' : punkte}`;
     }
   }
 
@@ -752,6 +807,17 @@ export function starte(p) {
   });
   $('btn-speichern').addEventListener('click', speichern);
   $('btn-pdf').addEventListener('click', berichteSpeichern);
+  $('auswahl-liste').addEventListener('click', () => auswahlSchliessen('liste'));
+  $('auswahl-zip').addEventListener('click', () => auswahlSchliessen('zip'));
+  $('auswahl-abbrechen').addEventListener('click', () => auswahlSchliessen(null));
+  $('auswahl').addEventListener('mousedown', (e) => { if (e.target === $('auswahl')) auswahlSchliessen(null); });
+  $('auswahl').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); auswahlSchliessen(null); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      $(document.activeElement === $('auswahl-liste') ? 'auswahl-zip' : 'auswahl-liste').focus();
+    }
+  });
   $('btn-leeren').addEventListener('click', () => {
     state.dateien = [];
     state.auswahl = null;
@@ -771,7 +837,7 @@ export function starte(p) {
 
   window.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
-    if (!mod) return;
+    if (!mod || auswahlFertig) return;
     const k = e.key.toLowerCase();
     if (k === 'o') { e.preventDefault(); oeffnen(); }
     if (k === 's') { e.preventDefault(); if (state.ansicht === 'nachweise') speichern(); else berichteSpeichern(); }

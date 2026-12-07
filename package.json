@@ -1,6 +1,6 @@
 {
   "name": "indirekte-zeit",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Trägt indirekte Stunden und Gesamtstunden in Kilanka-Leistungsnachweise ein",
   "private": true,
   "type": "module",

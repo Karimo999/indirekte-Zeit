@@ -117,16 +117,26 @@ fn schreiben(original: String, relativ: String, ordner: Option<String>, daten: V
     Ok(ziel.to_string_lossy().into_owned())
 }
 
-/// Schreibt die ergaenzte PDF an den im Speichern-Dialog gewaehlten Ort. Das Original wird nie ueberschrieben.
+/// Dateiendung passend zum Inhalt: PDF, oder ZIP (Auswertungen mehrerer Mitarbeiter)
+fn endung_fuer(daten: &[u8]) -> Option<&'static str> {
+    if daten.starts_with(b"%PDF") {
+        Some(".pdf")
+    } else if daten.starts_with(b"PK\x03\x04") {
+        Some(".zip")
+    } else {
+        None
+    }
+}
+
+/// Schreibt eine PDF (oder ein ZIP mit PDFs) an den im Speichern-Dialog gewaehlten Ort.
+/// Das Original wird nie ueberschrieben.
 #[tauri::command]
 fn schreiben_als(ziel: String, original: Option<String>, daten: Vec<u8>) -> Result<String, String> {
-    if !daten.starts_with(b"%PDF") {
-        return Err("keine PDF-Daten".into());
-    }
+    let endung = endung_fuer(&daten).ok_or("weder PDF- noch ZIP-Daten")?;
     let mut ziel = PathBuf::from(ziel);
-    if !matches!(kleingeschrieben_name(&ziel), Some(n) if n.ends_with(".pdf")) {
+    if !matches!(kleingeschrieben_name(&ziel), Some(n) if n.ends_with(endung)) {
         let mut s = ziel.into_os_string();
-        s.push(".pdf");
+        s.push(endung);
         ziel = PathBuf::from(s);
     }
     if let Some(o) = original {
@@ -221,7 +231,12 @@ mod tests {
         assert!(ziel.ends_with("Ergebnis.pdf"));
         assert_eq!(fs::read(&ziel).unwrap(), b"%PDF-neu");
         // keine PDF-Daten
-        assert!(schreiben_als(dir.join("x.pdf").to_string_lossy().into_owned(), o, b"kein pdf".to_vec()).is_err());
+        assert!(schreiben_als(dir.join("x.pdf").to_string_lossy().into_owned(), o.clone(), b"kein pdf".to_vec()).is_err());
+        // ZIP: Endung .zip wird ergaenzt
+        let zip = schreiben_als(dir.join("Auswertungen").to_string_lossy().into_owned(), o.clone(), b"PK\x03\x04rest".to_vec()).unwrap();
+        assert!(zip.ends_with("Auswertungen.zip"));
+        let zip2 = schreiben_als(dir.join("Auswertungen_2026-09.ZIP").to_string_lossy().into_owned(), o, b"PK\x03\x04rest".to_vec()).unwrap();
+        assert!(zip2.ends_with("Auswertungen_2026-09.ZIP"));
         // vorhandene Dateien
         let v = vorhandene_dateien(dir.to_string_lossy().into_owned(), vec!["Ergebnis.pdf".into(), "fehlt.pdf".into()]);
         assert_eq!(v, vec!["Ergebnis.pdf".to_string()]);

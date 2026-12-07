@@ -128,7 +128,7 @@ starte({
     if (liste.length === 1) {
       name = liste[0].name;
       daten = liste[0].daten.slice();
-      typ = 'application/pdf';
+      typ = /\.zip$/i.test(name) ? 'application/zip' : 'application/pdf';
     } else {
       const inhalt = {};
       for (const e of liste) inhalt[e.name] = [e.daten, { level: 0 }];

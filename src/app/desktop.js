@@ -65,18 +65,19 @@ function eindeutig(namen) {
 }
 
 /**
- * Speichern: eine Datei ueber „Speichern unter“, mehrere in einen gewaehlten Ordner.
- * opt.art: 'bericht' fuer die Auswertungen der Zeitnachweise, sonst ergaenzte Leistungsnachweise
+ * Speichern: eine Datei ueber „Speichern unter“ (PDF oder ZIP), mehrere in einen gewaehlten Ordner.
+ * opt.art: 'bericht' fuer die Auswertungen der Zeitnachweise, sonst ergaenzte Leistungsnachweise; opt.titel: Dialogtitel
  */
 async function speichern(liste, opt = {}) {
   const bericht = opt.art === 'bericht';
   const start = letzterOrdner() || ordnerVon(liste[0].datei.quelle.pfad || '');
   if (liste.length === 1) {
     const e = liste[0];
+    const zip = /\.zip$/i.test(e.name);
     const ziel = await dialog.save({
-      title: bericht ? 'Auswertung als PDF speichern' : 'Ergänzte Datei speichern',
+      title: opt.titel || (bericht ? 'Auswertung als PDF speichern' : 'Ergänzte Datei speichern'),
       defaultPath: verbinden(start, e.name),
-      filters: [{ name: 'PDF-Dokument', extensions: ['pdf'] }],
+      filters: [zip ? { name: 'ZIP-Archiv', extensions: ['zip'] } : { name: 'PDF-Dokument', extensions: ['pdf'] }],
     });
     if (!ziel) return null;
     try {

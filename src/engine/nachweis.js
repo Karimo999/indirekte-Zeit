@@ -844,9 +844,9 @@ export function verarbeite(data, standortId) {
     ergebnis.fehler = 'In dieser PDF wurde kein Leistungsnachweis erkannt.';
     return ergebnis;
   }
-  // Auswertung eines Zeitnachweises (von dieser App erstellt, evtl. neu gespeichert): nichts eintragen
+  // Auswertung oder Liste aus Zeitnachweisen (von dieser App erstellt, evtl. neu gespeichert): nichts eintragen
   const ersteZeile = seiten[0] && seiten[0].lines[0] ? seiten[0].lines[0].runs.map((r) => r.text).join(' ').toLowerCase() : '';
-  if (ersteZeile.startsWith('indirekte zeit') && ersteZeile.includes('auswertung zeitnachweis')) {
+  if (/^indirekte zeit · (auswertung zeitnachweis|liste aller mitarbeiter)/.test(ersteZeile)) {
     ergebnis.nachweise = [];
     ergebnis.fehler = 'Das ist eine Auswertung eines Zeitnachweises (von Indirekte Zeit erstellt), kein Leistungsnachweis.';
     return ergebnis;

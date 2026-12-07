@@ -213,3 +213,25 @@ button { font: inherit; color: inherit; }
   .status:empty { display: none; }
   #btn-leeren { margin-left: auto; }
 }
+
+/* Auswahl beim Speichern mehrerer Mitarbeiter */
+.auswahl {
+  position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .28); padding: 16px;
+}
+.auswahl-fenster {
+  width: 380px; max-width: 100%; background: var(--hg); color: var(--text);
+  border: 1px solid var(--linie); border-radius: 10px; padding: 18px 18px 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .22);
+}
+.auswahl-titel { margin: 0; font-size: 15px; font-weight: 600; }
+.auswahl-text { margin: 2px 0 14px; color: var(--leise); }
+.auswahl-option {
+  display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--knopf); border: 1px solid var(--knopf-rand); border-radius: 8px;
+  padding: 10px 12px; margin-bottom: 8px;
+}
+.auswahl-option:hover { background: var(--hover); }
+.auswahl-name { display: block; font-weight: 600; }
+.auswahl-info { display: block; color: var(--leise); margin-top: 1px; }
+.auswahl-fuss { display: flex; justify-content: flex-end; margin-top: 6px; }

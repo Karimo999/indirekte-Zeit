@@ -55,5 +55,21 @@
     <button type="button" class="knopf haupt" id="btn-speichern" hidden disabled>Speichern</button>
     <button type="button" class="knopf haupt" id="btn-pdf" hidden title="Auswertung der Zeitnachweise als PDF speichern">PDF speichern</button>
   </footer>
+
+  <div class="auswahl" id="auswahl" hidden>
+    <div class="auswahl-fenster" role="dialog" aria-modal="true" aria-labelledby="auswahl-titel" aria-describedby="auswahl-text">
+      <h2 class="auswahl-titel" id="auswahl-titel">Als PDF speichern</h2>
+      <p class="auswahl-text" id="auswahl-text"></p>
+      <button type="button" class="auswahl-option" id="auswahl-liste">
+        <span class="auswahl-name">Eine PDF mit allen Mitarbeitern</span>
+        <span class="auswahl-info">Liste mit Name, Zeitraum und Buchungswert</span>
+      </button>
+      <button type="button" class="auswahl-option" id="auswahl-zip">
+        <span class="auswahl-name">Je Mitarbeiter eine PDF, als ZIP</span>
+        <span class="auswahl-info">Mit Berechnung und allen Einträgen</span>
+      </button>
+      <div class="auswahl-fuss"><button type="button" class="knopf" id="auswahl-abbrechen">Abbrechen</button></div>
+    </div>
+  </div>
 </div>
 <input type="file" id="datei-eingabe" multiple accept=".pdf,.zip,.xlsx,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>

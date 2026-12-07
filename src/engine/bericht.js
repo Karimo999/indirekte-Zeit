@@ -1,5 +1,6 @@
-// Auswertung eines Zeitnachweises als PDF (A4): Ergebnis fuer das Stundenkonto in Kilanka,
-// Berechnung je Klient und alle Eintraege des Zeitnachweises.
+// Auswertungen der Zeitnachweise als PDF (A4):
+// - je Mitarbeiter und Monat: Ergebnis fuer das Stundenkonto in Kilanka, Berechnung je Klient, alle Eintraege
+// - Liste aller Mitarbeiter: nur die Werte fuer die Buchungen, ohne Einzelaufstellung
 import { PDict, PName } from './core.js';
 import { DE, standortById } from './nachweis.js';
 import { regelZeitnachweis } from './zeitnachweis.js';
@@ -9,7 +10,8 @@ import { NeuePdf, Schrift, Zeichnung, pdfText, pdfDatum } from './pdfneu.js';
 const SEITE = { b: 595.28, h: 841.89 };
 const L = 56;
 const BREITE = SEITE.b - 2 * L;
-const OBEN = 52;
+const KOPFZEILE = 38; // Grundlinie der Kopfzeile (auf jeder Seite)
+const OBEN = 72; // Beginn des Inhalts
 const UNTEN = SEITE.h - 66; // unterste Linie fuer Inhalt
 const FUSS = SEITE.h - 36; // Grundlinie der Fusszeile
 
@@ -22,7 +24,9 @@ const F = {
   linieSumme: [120, 120, 126],
   flaeche: [244, 244, 246],
 };
-const TAB = { groesse: 8.6, zeile: 11.2, rand: 4.3, kopf: 7.6, abstand: 10 };
+// Tabellen: Schrift, Zeilenabstand, Innenabstand oben/unten, Kopf (Groesse, Hoehe, Sperrung), Spaltenabstand,
+// Ueberstand von Kopfband und Linien links und rechts
+const TAB = { groesse: 8.6, zeile: 11.2, rand: 4.4, kopf: 6.8, kopfHoehe: 18, sperrung: 0.45, abstand: 10, ueber: 6 };
 const WOCHENTAGE = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const pad = (n) => String(n).padStart(2, '0');
 const anzahl = (n, eins, mehr) => `${n} ${n === 1 ? eins : mehr}`;
@@ -78,10 +82,20 @@ function umbrechen(schrift, groesse, text, breite) {
   return zeilen.length ? zeilen : [''];
 }
 
+/** Text so kuerzen, dass er hoechstens `breite` pt lang ist (mit „…“) */
+function kuerzen(schrift, text, groesse, breite) {
+  let t = String(text);
+  if (schrift.breite(t, groesse) <= breite) return t;
+  while (t.length > 1 && schrift.breite(t + ' …', groesse) > breite) t = t.slice(0, -1);
+  return t.trimEnd() + ' …';
+}
+
 class Satz {
-  constructor() {
+  /** @param kopfzeile { links, rechts }: steht oben auf jeder Seite */
+  constructor(kopfzeile) {
     this.normal = new Schrift(BERICHT_SCHRIFTEN.normal, 'F1');
     this.fett = new Schrift(BERICHT_SCHRIFTEN.fett, 'F2');
+    this.kopfzeile = kopfzeile;
     this.seiten = [];
     this.tabellenKopf = null; // wird auf jeder neuen Seite wiederholt
     this.neueSeite();
@@ -89,6 +103,12 @@ class Satz {
   neueSeite() {
     this.z = new Zeichnung(SEITE.b, SEITE.h);
     this.seiten.push(this.z);
+    if (this.kopfzeile) {
+      const b = this.text(L, KOPFZEILE, this.kopfzeile.links, { fett: true, groesse: 7.2, farbe: F.leise, sperrung: 0.7 });
+      const rechts = kuerzen(this.normal, this.kopfzeile.rechts, 7.5, BREITE - b - 24);
+      this.text(L + BREITE, KOPFZEILE, rechts, { groesse: 7.5, farbe: F.leise, rechts: true });
+      this.z.linie(L, KOPFZEILE + 9, L + BREITE, KOPFZEILE + 9, F.linie, 0.5);
+    }
     this.y = OBEN;
     if (this.tabellenKopf) this.tabellenKopf();
   }
@@ -114,24 +134,33 @@ class Satz {
   }
 
   ueberschrift(text, folgeHoehe) {
-    const h = 22 + 15;
+    const h = 24 + 17;
     if (!this.passt(h + folgeHoehe)) this.neueSeite();
-    else this.y += 22;
+    else this.y += 24;
     this.text(L, this.y + 11 * 0.76, text, { fett: true, groesse: 11 });
-    this.y += 15;
+    this.y += 17;
   }
 
   // ---------------------------------------------------------- Tabellen
   spalten(def, zeilen = []) {
     def = def.map((c, i) => {
       if (!c.auto) return c;
-      let b = this.normal.breite(c.titel, TAB.kopf);
-      for (const z of zeilen) if (!z.summe && z.zellen[i]) b = Math.max(b, this.normal.breite(z.zellen[i], TAB.groesse));
+      const schrift = c.fett ? this.fett : this.normal;
+      let b = this.fett.breite(String(c.titel).toUpperCase(), TAB.kopf, TAB.sperrung);
+      for (const z of zeilen) if (!z.summe && z.zellen[i]) b = Math.max(b, schrift.breite(z.zellen[i], TAB.groesse));
       return { ...c, breite: Math.min(Math.max(Math.ceil(b) + 1, c.auto[0]), c.auto[1]) };
     });
-    const fest = def.reduce((s, c) => s + (c.breite || 0), 0);
+    const restBreite = (d) => BREITE - d.reduce((s, c) => s + (c.breite || 0), 0) - TAB.abstand * (d.length - 1);
+    // flexible Spalten behalten ihre Mindestbreite: Spalten mit Breite nach Inhalt werden dafuer schmaler
+    const mindestens = def.reduce((s, c) => s + (c.breite ? 0 : c.min || 0), 0);
+    const fehlt = mindestens - restBreite(def);
+    if (fehlt > 0) {
+      const spiel = def.reduce((s, c) => s + (c.auto ? c.breite - c.auto[0] : 0), 0);
+      const anteil = spiel > 0 ? Math.min(1, fehlt / spiel) : 0;
+      def = def.map((c) => (c.auto ? { ...c, breite: c.breite - (c.breite - c.auto[0]) * anteil } : c));
+    }
     const flex = def.reduce((s, c) => s + (c.breite ? 0 : c.flex || 1), 0);
-    const rest = BREITE - fest - TAB.abstand * (def.length - 1);
+    const rest = restBreite(def);
     let x = L;
     return def.map((c) => {
       const b = c.breite || (rest * (c.flex || 1)) / flex;
@@ -149,9 +178,9 @@ class Satz {
   }
 
   zeileMessen(spalten, zeile) {
-    const s = zeile.fett ? this.fett : this.normal;
     const inhalt = spalten.map((sp, i) => {
       if (zeile.zellen[i] === null) return [];
+      const s = zeile.fett || sp.fett ? this.fett : this.normal;
       const z = umbrechen(s, TAB.groesse, zeile.zellen[i] ?? '', this.zellBreite(spalten, zeile, i));
       return z.length > 30 ? [...z.slice(0, 29), `${z[29]} …`] : z;
     });
@@ -160,25 +189,26 @@ class Satz {
   }
 
   kopfZeichnen(spalten) {
-    const h = TAB.kopf + 9;
-    const grund = this.y + TAB.kopf * 0.76 + 2;
+    const h = TAB.kopfHoehe;
+    this.z.flaeche(L - TAB.ueber, this.y, BREITE + 2 * TAB.ueber, h, F.flaeche, 2);
+    const grund = this.y + h / 2 + TAB.kopf * 0.36;
     for (const sp of spalten) {
-      if (sp.titel) this.text(sp.rechts ? sp.x + sp.b : sp.x, grund, sp.titel, { groesse: TAB.kopf, farbe: F.leise, rechts: sp.rechts });
+      if (!sp.titel) continue;
+      this.text(sp.rechts ? sp.x + sp.b : sp.x, grund, String(sp.titel).toUpperCase(),
+        { fett: true, groesse: TAB.kopf, farbe: F.leise, rechts: sp.rechts, sperrung: TAB.sperrung });
     }
     this.y += h;
-    this.z.linie(L, this.y, L + BREITE, this.y, F.linieKopf, 0.6);
   }
 
   /**
-   * @param def Spalten: { titel, breite | flex, rechts, leise }
+   * @param def Spalten: { titel, breite | flex (min) | auto: [min, max], rechts, leise, fett }
    * @param zeilen { zellen: string[], fett, leise, summe, linie }
    * @param titel Ueberschrift (bleibt mit Tabellenkopf und den ersten Zeilen zusammen)
    */
   tabelle(def, zeilen, titel) {
     const spalten = this.spalten(def, zeilen);
     const gemessen = zeilen.map((z) => ({ z, ...this.zeileMessen(spalten, z) }));
-    const kopfH = TAB.kopf + 9;
-    const anfang = kopfH + gemessen.slice(0, 2).reduce((s, g) => s + g.h, 0);
+    const anfang = TAB.kopfHoehe + gemessen.slice(0, 2).reduce((s, g) => s + g.h, 0);
     if (titel) this.ueberschrift(titel, anfang);
     else this.platz(anfang);
     this.kopfZeichnen(spalten);
@@ -190,24 +220,131 @@ class Satz {
       this.platz(bedarf);
       const { z } = g;
       const oben = this.y;
-      if (z.summe && z.linie !== false) this.z.linie(L, oben, L + BREITE, oben, F.linieSumme, 0.6);
+      if (z.summe && z.linie !== false) this.z.linie(L - TAB.ueber, oben, L + BREITE + TAB.ueber, oben, F.linieSumme, 0.6);
       const farbe = z.leise ? F.blass : F.text;
       g.inhalt.forEach((zeilenText, s) => {
         const sp = spalten[s];
         zeilenText.forEach((t, k) => {
           const grund = oben + TAB.rand + TAB.groesse * 0.76 + k * TAB.zeile;
-          this.text(sp.rechts ? sp.x + sp.b : sp.x, grund, t, { fett: z.fett, groesse: TAB.groesse, farbe: sp.leise && !z.fett ? F.leise : farbe, rechts: sp.rechts });
+          this.text(sp.rechts ? sp.x + sp.b : sp.x, grund, t, { fett: z.fett || sp.fett, groesse: TAB.groesse, farbe: sp.leise && !z.fett ? F.leise : farbe, rechts: sp.rechts });
         });
       });
       this.y += g.h;
       const naechste = gemessen[i + 1];
-      if (naechste && !naechste.z.summe) this.z.linie(L, this.y, L + BREITE, this.y, F.linie, 0.35);
+      if (naechste && !naechste.z.summe) this.z.linie(L - TAB.ueber, this.y, L + BREITE + TAB.ueber, this.y, F.linie, 0.35);
     });
     this.tabellenKopf = null;
   }
 }
 
-// ---------------------------------------------------------------- Bericht
+// ---------------------------------------------------------------- Bausteine
+
+/** Titel (gross) und Untertitel oben auf der ersten Seite */
+function titelZeichnen(satz, titel, untertitel) {
+  for (const z of umbrechen(satz.fett, 22, titel, BREITE)) {
+    satz.text(L, satz.y + 22 * 0.76, z, { fett: true, groesse: 22 });
+    satz.y += 26;
+  }
+  satz.y += 1;
+  satz.absatz(L, BREITE, untertitel, { groesse: 10, zeile: 13, farbe: F.leise });
+}
+
+/**
+ * Ergebnis grau hinterlegt: links der Wert gross, rechts die Angaben fuer die Buchung in Kilanka.
+ * @param o { label, wert, wie, titel, pfad, zeilen: [[Bezeichnung, Wert]] | hinweis }
+ */
+function ergebnisZeichnen(satz, o) {
+  const { normal, fett } = satz;
+  const box = { x: L, y: satz.y + 16, b: BREITE, rand: 16 };
+  const linksB = 200;
+  const rechtsX = box.x + box.rand + linksB + 24;
+  const rechtsB = box.x + box.b - box.rand - rechtsX;
+  const wertX = rechtsX + 74;
+  const wie = umbrechen(normal, 8.5, o.wie, linksB);
+  const titel = umbrechen(fett, 9, o.titel, rechtsB);
+  const pfad = umbrechen(normal, 8, o.pfad, rechtsB);
+  const zeilen = (o.zeilen || []).map(([k, v]) => [k, umbrechen(fett, 9, v, rechtsX + rechtsB - wertX)]);
+  const hinweis = o.hinweis ? umbrechen(normal, 8.5, o.hinweis, rechtsB) : [];
+  const linksH = 60 + wie.length * 11;
+  const rechtsH = 12 * titel.length + 7 + 10.5 * pfad.length + 6 + zeilen.reduce((s, [, z]) => s + 12 * z.length + 2, 0) + 11 * hinweis.length + 8;
+  box.h = Math.max(linksH, rechtsH) + box.rand;
+  satz.z.flaeche(box.x, box.y, box.b, box.h, F.flaeche, 5);
+  const y0 = box.y + box.rand;
+  const lx = box.x + box.rand;
+  satz.text(lx, y0 + 7, o.label, { groesse: 8.5, farbe: F.leise });
+  satz.text(lx, y0 + 37, o.wert, { fett: true, groesse: 26 });
+  wie.forEach((t, i) => satz.text(lx, y0 + 56 + i * 11, t, { groesse: 8.5, farbe: F.leise }));
+  titel.forEach((t, i) => satz.text(rechtsX, y0 + 7 + i * 12, t, { fett: true, groesse: 9 }));
+  let y = y0 + 7 + 12 * titel.length;
+  for (const t of pfad) { satz.text(rechtsX, y + 6, t, { groesse: 8, farbe: F.leise }); y += 10.5; }
+  y += 6;
+  for (const [k, z] of zeilen) {
+    satz.text(rechtsX, y + 7, k, { groesse: 8.5, farbe: F.leise });
+    z.forEach((t, n) => satz.text(wertX, y + 7 + n * 12, t, { fett: true, groesse: 9 }));
+    y += 12 * z.length + 2;
+  }
+  for (const t of hinweis) { satz.text(rechtsX, y + 7, t, { groesse: 8.5, farbe: F.leise }); y += 11; }
+  satz.y = box.y + box.h + 16;
+}
+
+/** Angaben untereinander: Bezeichnung links (grau), Wert daneben */
+function angabenZeichnen(satz, angaben) {
+  const labelB = 86;
+  for (const [k, v] of angaben) {
+    const zeilen = umbrechen(satz.normal, 9, v, BREITE - labelB);
+    satz.platz(zeilen.length * 12 + 3);
+    satz.text(L, satz.y + 9 * 0.76, k, { groesse: 8.5, farbe: F.leise });
+    zeilen.forEach((t, i) => satz.text(L + labelB, satz.y + 9 * 0.76 + i * 12, t, { groesse: 9 }));
+    satz.y += zeilen.length * 12 + 3;
+  }
+}
+
+const erstelltText = (d, programm) => `Erstellt am ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} um ${pad(d.getHours())}:${pad(d.getMinutes())} Uhr mit ${programm}`;
+const regelText = (st) => `${st.name}: ${regelZeitnachweis(st.id)} Einträge ohne Klient (z. B. Krank, Termine) zählen nicht.`;
+
+/** Fusszeile auf jeder Seite: links der Text (wenn noetig gekuerzt), rechts „Seite x von y“ */
+function fusszeilenZeichnen(satz, text) {
+  satz.seiten.forEach((z, i) => {
+    satz.z = z;
+    const rechts = `Seite ${i + 1} von ${satz.seiten.length}`;
+    const links = kuerzen(satz.normal, text, 7.5, BREITE - satz.normal.breite(rechts, 7.5) - 20);
+    satz.text(L, FUSS, links, { groesse: 7.5, farbe: F.leise });
+    satz.text(L + BREITE, FUSS, rechts, { groesse: 7.5, farbe: F.leise, rechts: true });
+  });
+}
+
+/** Seiten, Schriften (nur benutzte Zeichen) und Metadaten zur PDF-Datei zusammensetzen */
+function pdfBauen(satz, { titel, betreff, programm, erstellt }) {
+  const pdf = new NeuePdf();
+  const katalog = pdf.reservieren();
+  const seitenBaum = pdf.reservieren();
+  const f1 = pdf.reservieren();
+  const f2 = pdf.reservieren();
+  const ressourcen = new PDict([['Font', new PDict([['F1', f1], ['F2', f2]])]]);
+  const kinder = satz.seiten.map((z) => {
+    const inhalt = pdf.stream(z.inhalt());
+    return pdf.add(new PDict([
+      ['Type', new PName('Page')], ['Parent', seitenBaum], ['MediaBox', [0, 0, SEITE.b, SEITE.h]],
+      ['Resources', ressourcen], ['Contents', inhalt],
+    ]));
+  });
+  satz.normal.einbetten(pdf, f1);
+  satz.fett.einbetten(pdf, f2);
+  pdf.setzen(seitenBaum, new PDict([['Type', new PName('Pages')], ['Kids', kinder], ['Count', kinder.length]]));
+  pdf.setzen(katalog, new PDict([
+    ['Type', new PName('Catalog')], ['Pages', seitenBaum], ['Lang', pdfText('de-DE')],
+    ['ViewerPreferences', new PDict([['DisplayDocTitle', true]])],
+  ]));
+  const datum = pdfText(pdfDatum(erstellt));
+  const info = pdf.add(new PDict([
+    ['Title', pdfText(titel)], ['Subject', pdfText(betreff)],
+    ['Creator', pdfText(programm)], ['Producer', pdfText(programm)],
+    ['CreationDate', datum], ['ModDate', datum],
+  ]));
+  return pdf.bauen(katalog, info);
+}
+
+// ---------------------------------------------------------------- Auswertung je Mitarbeiter
 
 /**
  * @param {object} e
@@ -218,7 +355,7 @@ class Satz {
  * @param {{dateiname: string, zeitnachweis: object, ergebnis: object}[]} e.teile  gelesene und berechnete Zeitnachweise
  * @param {string} e.standortId
  * @param {Date} [e.erstellt]
- * @param {string} [e.programm]     „Indirekte Zeit 1.6.0“
+ * @param {string} [e.programm]     „Indirekte Zeit 1.7.0“
  * @returns {Uint8Array} PDF
  */
 export function erstelleBericht(e) {
@@ -226,21 +363,12 @@ export function erstelleBericht(e) {
   const erstellt = e.erstellt || new Date();
   const programm = e.programm || 'Indirekte Zeit';
   const mitarbeiter = e.mitarbeiter || 'Ohne Angabe im Zeitnachweis';
-  const satz = new Satz();
-  const { normal, fett } = satz;
+  const satz = new Satz({ links: 'INDIREKTE ZEIT · AUSWERTUNG ZEITNACHWEIS', rechts: `${mitarbeiter} · ${e.monatText}` });
   const teile = e.teile;
   const mehrere = teile.length > 1;
   const zeitraeume = teile.map((t) => `${t.zeitnachweis.von} – ${t.zeitnachweis.bis}`);
 
-  // ------------------------------------------------------------ Kopf
-  satz.text(L, satz.y + 7, 'INDIREKTE ZEIT · AUSWERTUNG ZEITNACHWEIS', { fett: true, groesse: 7.2, farbe: F.leise, sperrung: 0.7 });
-  satz.y += 16;
-  for (const z of umbrechen(fett, 20, mitarbeiter, BREITE)) {
-    satz.text(L, satz.y + 20 * 0.76, z, { fett: true, groesse: 20 });
-    satz.y += 24;
-  }
-  satz.y += 1;
-  satz.absatz(L, BREITE, `${e.monatText} · Zeitnachweis ${zeitraeume.join(', ')} · Standort ${st.name}`, { groesse: 10, zeile: 13, farbe: F.leise });
+  titelZeichnen(satz, mitarbeiter, `${e.monatText} · Zeitnachweis ${zeitraeume.join(', ')} · Standort ${st.name}`);
 
   // ------------------------------------------------------------ Ergebnis (grau hinterlegt)
   const alle = teile.flatMap((t) => t.zeitnachweis.eintraege);
@@ -253,57 +381,25 @@ export function erstelleBericht(e) {
     else if (teile.some((t) => t.ergebnis.kappung || t.ergebnis.klienten.some((k) => k.gekappt))) wie = '20 % der Stunden je Klient, mit Obergrenze';
     else wie = '20 % der Stunden je Klient'; // je Klient gerundet, siehe Tabelle
   }
-  const box = { x: L, y: satz.y + 14, b: BREITE, rand: 16 };
-  const linksB = 200;
-  const rechtsX = box.x + box.rand + linksB + 24;
-  const rechtsB = box.x + box.b - box.rand - rechtsX;
-  const wieZeilen = umbrechen(normal, 8.5, wie, linksB);
-  const buchung = [['Stichtag', e.stichtag || ''], ['Buchungswert', DE.format(e.indirekt)], ['Bemerkung', `Indirekte Zeit ${e.monatText}`]];
-  const wertX = rechtsX + 74;
-  const buchungZeilen = buchung.map(([, v]) => umbrechen(fett, 9, v, rechtsX + rechtsB - wertX));
-  const pfad = umbrechen(normal, 8, 'Mitarbeiter → Konten → Stundenkonto → Plus oben rechts', rechtsB);
-  const linksH = 60 + wieZeilen.length * 11;
-  const rechtsH = 30 + pfad.length * 10.5 + 6 + buchungZeilen.reduce((s, z) => s + 12 * z.length + 2, 0);
-  box.h = Math.max(linksH, rechtsH) + box.rand;
-  satz.z.flaeche(box.x, box.y, box.b, box.h, F.flaeche, 5);
-  let y = box.y + box.rand;
-  const lx = box.x + box.rand;
-  satz.text(lx, y + 7, 'Indirekte Zeit', { groesse: 8.5, farbe: F.leise });
-  satz.text(lx, y + 37, `${DE.format(e.indirekt)} Std.`, { fett: true, groesse: 26 });
-  wieZeilen.forEach((t, i) => satz.text(lx, y + 56 + i * 11, t, { groesse: 8.5, farbe: F.leise }));
-  satz.text(rechtsX, y + 7, 'In Kilanka als manuelle Buchung eintragen', { fett: true, groesse: 9 });
-  y += 19;
-  for (const t of pfad) { satz.text(rechtsX, y + 6, t, { groesse: 8, farbe: F.leise }); y += 10.5; }
-  y += 6;
-  buchung.forEach(([k], i) => {
-    satz.text(rechtsX, y + 7, k, { groesse: 8.5, farbe: F.leise });
-    buchungZeilen[i].forEach((t, n) => satz.text(wertX, y + 7 + n * 12, t, { fett: true, groesse: 9 }));
-    y += 12 * buchungZeilen[i].length + 2;
+  ergebnisZeichnen(satz, {
+    label: 'Indirekte Zeit', wert: `${DE.format(e.indirekt)} Std.`, wie,
+    titel: 'In Kilanka als manuelle Buchung eintragen', pfad: 'Mitarbeiter → Konten → Stundenkonto → Plus oben rechts',
+    zeilen: [['Stichtag', e.stichtag || ''], ['Buchungswert', DE.format(e.indirekt)], ['Bemerkung', `Indirekte Zeit ${e.monatText}`]],
   });
-  satz.y = box.y + box.h + 16;
 
   // ------------------------------------------------------------ Grundlage
-  const zeitpunkt = `${pad(erstellt.getDate())}.${pad(erstellt.getMonth() + 1)}.${erstellt.getFullYear()}, ${pad(erstellt.getHours())}:${pad(erstellt.getMinutes())} Uhr`;
   const ohneKlient = teile.reduce((s, t) => s + t.ergebnis.ohneKlient, 0);
   const ohneStunden = alle.length - mitKlient - ohneKlient;
   let eintraegeText = `${alle.length} im Zeitraum, davon ${mitKlient} mit Klient${ohneKlient ? ` und ${ohneKlient} ohne Klient` : ''}`;
   if (ohneStunden) eintraegeText += `; ${ohneStunden === 1 ? 'einer' : ohneStunden} mit Klient, aber ohne Stunden`;
   const angaben = [
-    ['Regel', `${st.name}: ${regelZeitnachweis(st.id)} Einträge ohne Klient (z. B. Krank, Termine) zählen nicht.`],
+    ['Regel', regelText(st)],
     ['Einträge', eintraegeText],
     [mehrere ? 'Zeitnachweise' : 'Zeitnachweis', teile.map((t) => t.dateiname).join('\n')],
   ];
   const unterschriften = [...new Set(teile.map((t) => t.zeitnachweis.unterschrift).filter(Boolean))];
   if (unterschriften.length) angaben.push(['Unterschrift', unterschriften.join('\n')]);
-  angaben.push(['Erstellt', `${zeitpunkt} mit ${programm}`]);
-  const labelB = 86;
-  for (const [k, v] of angaben) {
-    const zeilen = umbrechen(normal, 9, v, BREITE - labelB);
-    satz.platz(zeilen.length * 12 + 3);
-    satz.text(L, satz.y + 9 * 0.76, k, { groesse: 8.5, farbe: F.leise });
-    zeilen.forEach((t, i) => satz.text(L + labelB, satz.y + 9 * 0.76 + i * 12, t, { groesse: 9 }));
-    satz.y += zeilen.length * 12 + 3;
-  }
+  angabenZeichnen(satz, angaben);
 
   // ------------------------------------------------------------ je Zeitnachweis: Berechnung und Eintraege
   teile.forEach((t, nr) => {
@@ -316,7 +412,7 @@ export function erstelleBericht(e) {
       { titel: 'Klient', auto: [110, 170] },
       { titel: 'Einträge', breite: 40, rechts: true },
       { titel: 'Stunden', breite: 44, rechts: true },
-      { titel: 'Berechnung', flex: 1, leise: true },
+      { titel: 'Berechnung', flex: 1, min: 120, leise: true },
       { titel: 'Indirekt', breite: 44, rechts: true },
     ];
     if (!r.klienten.length) {
@@ -344,16 +440,16 @@ export function erstelleBericht(e) {
       ...(mitPause ? [{ titel: 'Pause', auto: [24, 40], rechts: true }] : []),
       { titel: 'Stunden', auto: [32, 44], rechts: true },
       { titel: 'Klient', auto: [60, 125] },
-      { titel: 'Kommentar', flex: 1 },
+      { titel: 'Kommentar', flex: 1, min: 120 },
     ];
     let summeStunden = 0;
     let grau = 0;
-    let ohneStunden = 0;
+    let ohneStd = 0;
     const zeilen = zn.eintraege.map((x) => {
       summeStunden += x.stunden || 0;
       const zaehlt = !!x.klient && x.minuten > 0;
       if (!zaehlt) grau++;
-      if (x.klient && !(x.minuten > 0)) ohneStunden++;
+      if (x.klient && !(x.minuten > 0)) ohneStd++;
       return {
         leise: !zaehlt,
         zellen: [
@@ -363,8 +459,7 @@ export function erstelleBericht(e) {
         ],
       };
     });
-    const leer = eDef.map(() => '');
-    const summe = [...leer];
+    const summe = eDef.map(() => '');
     summe[0] = 'Summe';
     summe[eDef.length - 3] = stundenText(summeStunden);
     summe[eDef.length - 2] = `davon ${DE.format(r.direkt)} mit Klient`;
@@ -373,52 +468,108 @@ export function erstelleBericht(e) {
     satz.tabelle(eDef, zeilen, `Einträge im Zeitraum${zusatz}`);
     if (grau) {
       satz.y += 6;
-      satz.absatz(L, BREITE, `Grau: Einträge ohne Klient${ohneStunden ? ' oder ohne Stunden' : ''} – sie zählen nicht zur indirekten Zeit.`, { groesse: 8, zeile: 10.5, farbe: F.leise });
+      satz.absatz(L, BREITE, `Grau: Einträge ohne Klient${ohneStd ? ' oder ohne Stunden' : ''} – sie zählen nicht zur indirekten Zeit.`, { groesse: 8, zeile: 10.5, farbe: F.leise });
     }
   });
 
-  // ------------------------------------------------------------ Fusszeilen
-  const fuss = `Indirekte Zeit · ${mitarbeiter} · ${e.monatText}`;
-  satz.seiten.forEach((z, i) => {
-    satz.z = z;
-    const rechts = `Seite ${i + 1} von ${satz.seiten.length}`;
-    const platz = BREITE - normal.breite(rechts, 7.5) - 20;
-    let links = fuss;
-    if (normal.breite(links, 7.5) > platz) {
-      while (links.length > 1 && normal.breite(links + ' …', 7.5) > platz) links = links.slice(0, -1);
-      links = links.trimEnd() + ' …';
-    }
-    satz.text(L, FUSS, links, { groesse: 7.5, farbe: F.leise });
-    satz.text(L + BREITE, FUSS, rechts, { groesse: 7.5, farbe: F.leise, rechts: true });
+  fusszeilenZeichnen(satz, erstelltText(erstellt, programm));
+  return pdfBauen(satz, {
+    titel: `Indirekte Zeit – ${mitarbeiter} – ${e.monatText}`,
+    betreff: `Auswertung Zeitnachweis ${zeitraeume.join(', ')}, Standort ${st.name}`,
+    programm, erstellt,
+  });
+}
+
+// ---------------------------------------------------------------- Liste aller Mitarbeiter
+
+const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+/** „01.–30.09.2026“, „15.09.–14.10.2026“ oder „15.12.2026–14.01.2027“ */
+export function zeitraumKurz(von, bis) {
+  if (von.year !== bis.year) return `${von}–${bis}`;
+  if (von.month !== bis.month) return `${pad(von.day)}.${pad(von.month)}.–${bis}`;
+  if (von.day === bis.day) return String(bis);
+  return `${pad(von.day)}.–${bis}`;
+}
+
+/** Monate („2026-09“) als Text: „September 2026“, „September bis November 2026“ */
+function monateText(monate) {
+  const m = [...new Set(monate)].sort();
+  const teil = (k) => ({ jahr: k.slice(0, 4), name: MONATE[Number(k.slice(5, 7)) - 1] || k });
+  const a = teil(m[0]);
+  const b = teil(m[m.length - 1]);
+  if (m.length === 1) return `${a.name} ${a.jahr}`;
+  return a.jahr === b.jahr ? `${a.name} bis ${b.name} ${b.jahr}` : `${a.name} ${a.jahr} bis ${b.name} ${b.jahr}`;
+}
+
+function monateSchluessel(monate) {
+  const m = [...new Set(monate)].sort();
+  return m.length === 1 ? m[0] : `${m[0]}_bis_${m[m.length - 1]}`;
+}
+/** „Indirekte_Zeit_Liste_2026-09.pdf“ */
+export const listeDateiname = (monate) => `Indirekte_Zeit_Liste_${monateSchluessel(monate)}.pdf`;
+/** „Indirekte_Zeit_Auswertungen_2026-09.zip“ */
+export const sammlungDateiname = (monate) => `Indirekte_Zeit_Auswertungen_${monateSchluessel(monate)}.zip`;
+
+/**
+ * Eine PDF mit allen Mitarbeitern: je Mitarbeiter und Monat eine Zeile mit den Werten fuer die Buchung
+ * in Kilanka, ohne Berechnung und Einzelaufstellung.
+ * @param {object} e
+ * @param {{mitarbeiter: string, monat: string, monatText: string, stichtag: string, indirekt: number,
+ *   zeitraeume: {von: object, bis: object}[]}[]} e.zeilen   monat als „2026-09“
+ * @param {number} e.zeitnachweise  Anzahl der Zeitnachweise (Dateien)
+ * @param {string} e.standortId
+ * @param {Date} [e.erstellt]
+ * @param {string} [e.programm]
+ * @returns {Uint8Array} PDF
+ */
+export function erstelleListe(e) {
+  const st = standortById(e.standortId);
+  const erstellt = e.erstellt || new Date();
+  const programm = e.programm || 'Indirekte Zeit';
+  const monate = monateText(e.zeilen.map((z) => z.monat));
+  const satz = new Satz({ links: 'INDIREKTE ZEIT · LISTE ALLER MITARBEITER', rechts: `${monate} · Standort ${st.name}` });
+  const personen = new Set(e.zeilen.map((z) => z.mitarbeiter)).size;
+  const summe = e.zeilen.reduce((s, z) => s + z.indirekt, 0);
+
+  titelZeichnen(satz, monate, `Liste aller Mitarbeiter · Standort ${st.name}`);
+  ergebnisZeichnen(satz, {
+    label: 'Indirekte Zeit zusammen', wert: `${DE.format(summe)} Std.`,
+    wie: `${personen} Mitarbeiter · ${anzahl(e.zeitnachweise, 'Zeitnachweis', 'Zeitnachweise')}`,
+    titel: 'In Kilanka je Mitarbeiter als manuelle Buchung eintragen', pfad: 'Mitarbeiter → Konten → Stundenkonto → Plus oben rechts',
+    hinweis: 'Stichtag, Buchungswert und Bemerkung stehen in der Liste.',
   });
 
-  // ------------------------------------------------------------ PDF zusammensetzen
-  const pdf = new NeuePdf();
-  const katalog = pdf.reservieren();
-  const seitenBaum = pdf.reservieren();
-  const f1 = pdf.reservieren();
-  const f2 = pdf.reservieren();
-  const ressourcen = new PDict([['Font', new PDict([['F1', f1], ['F2', f2]])]]);
-  const kinder = satz.seiten.map((z) => {
-    const inhalt = pdf.stream(z.inhalt());
-    return pdf.add(new PDict([
-      ['Type', new PName('Page')], ['Parent', seitenBaum], ['MediaBox', [0, 0, SEITE.b, SEITE.h]],
-      ['Resources', ressourcen], ['Contents', inhalt],
-    ]));
+  const def = [
+    { titel: 'Mitarbeiter', auto: [110, 175] },
+    { titel: 'Zeitraum', auto: [56, 130] },
+    { titel: 'Stichtag', auto: [48, 62] },
+    { titel: 'Bemerkung', flex: 1, min: 130 },
+    { titel: 'Buchungswert', auto: [52, 70], rechts: true, fett: true },
+  ];
+  const zeilen = e.zeilen.map((z) => ({
+    zellen: [
+      z.mitarbeiter || 'Ohne Angabe im Zeitnachweis',
+      z.zeitraeume.map((t) => zeitraumKurz(t.von, t.bis)).join(', '),
+      z.stichtag || '',
+      `Indirekte Zeit ${z.monatText}`,
+      DE.format(z.indirekt),
+    ],
+  }));
+  zeilen.push({ summe: true, fett: true, zellen: ['Summe', '', '', '', DE.format(summe)] });
+  satz.tabelle(def, zeilen, 'Buchungen je Mitarbeiter');
+
+  // Grundlage unter der Liste
+  satz.y += 20;
+  angabenZeichnen(satz, [
+    ['Regel', regelText(st)],
+    ['Grundlage', `${anzahl(e.zeitnachweise, 'Zeitnachweis', 'Zeitnachweise')} (Excel) aus Kilanka`],
+  ]);
+
+  fusszeilenZeichnen(satz, erstelltText(erstellt, programm));
+  return pdfBauen(satz, {
+    titel: `Indirekte Zeit – alle Mitarbeiter – ${monate}`,
+    betreff: `Buchungen aus ${anzahl(e.zeitnachweise, 'Zeitnachweis', 'Zeitnachweisen')}, Standort ${st.name}`,
+    programm, erstellt,
   });
-  normal.einbetten(pdf, f1);
-  fett.einbetten(pdf, f2);
-  pdf.setzen(seitenBaum, new PDict([['Type', new PName('Pages')], ['Kids', kinder], ['Count', kinder.length]]));
-  pdf.setzen(katalog, new PDict([
-    ['Type', new PName('Catalog')], ['Pages', seitenBaum], ['Lang', pdfText('de-DE')],
-    ['ViewerPreferences', new PDict([['DisplayDocTitle', true]])],
-  ]));
-  const datum = pdfText(pdfDatum(erstellt));
-  const info = pdf.add(new PDict([
-    ['Title', pdfText(`Indirekte Zeit – ${mitarbeiter} – ${e.monatText}`)],
-    ['Subject', pdfText(`Auswertung Zeitnachweis ${zeitraeume.join(', ')}, Standort ${st.name}`)],
-    ['Creator', pdfText(programm)], ['Producer', pdfText(programm)],
-    ['CreationDate', datum], ['ModDate', datum],
-  ]));
-  return pdf.bauen(katalog, info);
 }

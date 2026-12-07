@@ -7,7 +7,8 @@ import { verarbeite, seitenDaten } from '../src/engine/nachweis.js';
 import { PDFFile } from '../src/engine/file.js';
 import { PRef, PStream } from '../src/engine/core.js';
 import { leseZeitnachweis, berechneZeitnachweis } from '../src/engine/zeitnachweis.js';
-import { erstelleBericht, berichtDateiname } from '../src/engine/bericht.js';
+import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname, zeitraumKurz } from '../src/engine/bericht.js';
+import { Tag } from '../src/engine/nachweis.js';
 import { istBericht } from '../src/engine/pdfneu.js';
 import { entpacken } from '../src/app/ui.js';
 
@@ -107,6 +108,7 @@ function berichtPruefen(datei, zn, standort, r) {
 
 // Zeitnachweise (Excel) der Mitarbeiter: indirekte Stunden fuers Stundenkonto
 const zeitnachweise = JSON.parse(readFileSync(join(DIR, 'erwartet_zeitnachweis.json'), 'utf8'));
+const fuerListe = { segeberg: [], pinneberg: [] };
 for (const [datei, e] of Object.entries(zeitnachweise)) {
   const zn = leseZeitnachweis(new Uint8Array(readFileSync(join(DIR, datei))));
   for (const standort of ['segeberg', 'pinneberg']) {
@@ -119,6 +121,7 @@ for (const [datei, e] of Object.entries(zeitnachweise)) {
       if (r.klienten.length !== e.klienten) probleme.push(`${r.klienten.length} Klienten`);
       if (r.indirektText !== e[standort]) probleme.push(`indirekt ${r.indirektText} statt ${e[standort]}`);
       probleme.push(...berichtPruefen(datei, zn, standort, r).map((t) => `Auswertung: ${t}`));
+      fuerListe[standort].push({ zn, r });
     }
     if (probleme.length) {
       fehler++;
@@ -126,6 +129,42 @@ for (const [datei, e] of Object.entries(zeitnachweise)) {
     } else ok++;
   }
 }
+// Liste aller Mitarbeiter (eine PDF): je Mitarbeiter eine Zeile mit dem Buchungswert, keine Einzelaufstellung
+for (const [standort, alle] of Object.entries(fuerListe)) {
+  const probleme = [];
+  const zeilen = alle.map(({ zn, r }) => ({
+    mitarbeiter: zn.mitarbeiter, monat: `${zn.bis.year}-${String(zn.bis.month).padStart(2, '0')}`,
+    monatText: `${MONATE[zn.bis.month - 1]} ${zn.bis.year}`, stichtag: String(zn.bis), indirekt: r.indirekt,
+    zeitraeume: [{ von: zn.von, bis: zn.bis }],
+  }));
+  const pdf = erstelleListe({ zeilen, zeitnachweise: alle.length, standortId: standort, erstellt: new Date(2026, 11, 7, 10, 0), programm: 'Indirekte Zeit Test' });
+  const text = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((t) => t.text).join(' ')));
+  const summe = alle.reduce((s, { r }) => s + r.indirekt, 0);
+  for (const { zn, r } of alle) {
+    const zeile = text.find((z) => z.startsWith(zn.mitarbeiter));
+    if (!zeile || !zeile.endsWith(r.indirektText) || !zeile.includes(String(zn.bis))) probleme.push(`Zeile fehlt: ${zn.mitarbeiter} ${r.indirektText}`);
+  }
+  if (!text.includes(`Summe ${(summe / 100).toFixed(2).replace('.', ',')}`)) probleme.push('Summe fehlt');
+  if (text.some((z) => z.startsWith('Einträge im Zeitraum') || z.startsWith('Berechnung je Klient'))) probleme.push('Einzelaufstellung in der Liste');
+  if (!istBericht(pdf)) probleme.push('nicht als Auswertung erkennbar');
+  const v = verarbeite(pdf, standort);
+  if (v.ausgabe || v.nachweise.length) probleme.push('Liste wird als Leistungsnachweis gelesen');
+  if (probleme.length) { fehler++; console.log(`FEHLER Liste ${standort}: ${probleme.join('; ')}`); } else ok++;
+}
+{
+  const proben = [
+    [listeDateiname(['2026-09', '2026-09']), 'Indirekte_Zeit_Liste_2026-09.pdf'],
+    [listeDateiname(['2026-10', '2026-09', '2026-11']), 'Indirekte_Zeit_Liste_2026-09_bis_2026-11.pdf'],
+    [sammlungDateiname(['2026-09']), 'Indirekte_Zeit_Auswertungen_2026-09.zip'],
+    [zeitraumKurz(new Tag(2026, 9, 1), new Tag(2026, 9, 30)), '01.–30.09.2026'],
+    [zeitraumKurz(new Tag(2026, 9, 15), new Tag(2026, 10, 14)), '15.09.–14.10.2026'],
+    [zeitraumKurz(new Tag(2026, 12, 15), new Tag(2027, 1, 14)), '15.12.2026–14.01.2027'],
+  ];
+  for (const [ist, soll] of proben) {
+    if (ist !== soll) { fehler++; console.log(`FEHLER Name/Zeitraum: ${ist} statt ${soll}`); } else ok++;
+  }
+}
+
 // keine Excel-Tabelle mit Zeitnachweis -> verstaendliche Meldung
 {
   const leer = leseZeitnachweis(new Uint8Array([80, 75, 3, 4]));

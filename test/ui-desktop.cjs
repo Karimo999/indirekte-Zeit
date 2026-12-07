@@ -357,16 +357,67 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     pruefe(zx.filter((z) => z.startsWith('Schulbegleiter, Max | September 2026')).length === 1 && zx[maxZeile].includes('Zeitnachweis') && zx[maxZeile].includes('0,60'), 'Zeitnachweis ersetzt die Werte aus dem Leistungsnachweis');
     await page.click(`.zeile >> nth=${maxZeile}`);
     pruefe((await page.textContent('#ma-detail')).includes('Gezählt wird nur der Zeitnachweis'), 'Hinweis auf den ersetzten Leistungsnachweis');
-    // mehrere Zeitnachweise: eine Auswertung je Mitarbeiter und Monat in einen gewaehlten Ordner
-    pruefe((await page.textContent('#btn-pdf')) === '2 PDFs speichern …', `Knopf „${await page.textContent('#btn-pdf')}“`);
-    await page.evaluate(() => { Object.assign(window.__mock, { ordnerWahl: 'C:\\Users\\Moritz\\Documents\\Auswertungen', vorhanden: [], geschrieben: [] }); });
+    // mehrere Mitarbeiter: Auswahl zwischen einer Liste (PDF) und einzelnen Auswertungen (ZIP)
+    pruefe((await page.textContent('#btn-pdf')) === 'PDF speichern …', `Knopf „${await page.textContent('#btn-pdf')}“`);
+    await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Documents\\Auswertungen_September.zip', geschrieben: [], datenMerken: true }); });
     await page.keyboard.press('Control+s');
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(400);
+    pruefe(await page.isVisible('#auswahl') && (await page.textContent('#auswahl-text')) === '2 Mitarbeiter', 'Auswahl erscheint (Strg+S): ' + (await page.textContent('#auswahl-text')));
+    pruefe(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'auswahl-liste', 'erste Möglichkeit hat den Fokus');
+    await page.screenshot({ path: path.join(OUT, `${schema}-10-auswahl.png`) });
+    let anzahlDialoge = (await page.evaluate(() => window.__mock.auswahl.length));
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
     m = await page.evaluate(() => window.__mock);
-    console.log('AUSWERTUNGEN:\n' + m.geschrieben.map((g) => `${g.ziel} (${g.bytes} B, ${g.kopf})`).join('\n'));
-    pruefe(m.auswahl[m.auswahl.length - 1].title === 'Ordner für 2 Auswertungen (PDF) wählen', 'Ordnerdialog für die Auswertungen');
-    pruefe(m.geschrieben.length === 2 && m.geschrieben.map((g) => g.ziel).join('|') === 'C:\\Users\\Moritz\\Documents\\Auswertungen\\Indirekte_Zeit_Muster_Mia_2026-09.pdf|C:\\Users\\Moritz\\Documents\\Auswertungen\\Indirekte_Zeit_Schulbegleiter_Max_2026-09.pdf', 'zwei Auswertungen mit Namen je Mitarbeiter und Monat (Strg+S)');
-    pruefe(m.geschrieben.every((g) => g.kopf === '%PDF-') && (await page.textContent('#status')) === '2 PDFs gespeichert in Auswertungen', 'Status nach dem Speichern der Auswertungen');
+    pruefe(await page.isHidden('#auswahl') && m.geschrieben.length === 0 && m.auswahl.length === anzahlDialoge, 'Escape bricht ab, nichts gespeichert');
+
+    // je Mitarbeiter eine PDF, als ZIP
+    await page.click('#btn-pdf');
+    await page.waitForTimeout(300);
+    await page.click('#auswahl-zip');
+    await page.waitForTimeout(1200);
+    m = await page.evaluate(() => window.__mock);
+    const zd = m.auswahl[m.auswahl.length - 1];
+    pruefe(zd.title === 'Auswertungen als ZIP speichern' && zd.defaultPath.endsWith('\\Indirekte_Zeit_Auswertungen_2026-09.zip') && zd.filters[0].extensions[0] === 'zip', `ZIP-Dialog (${zd.defaultPath})`);
+    pruefe(m.geschrieben.length === 1 && m.geschrieben[0].als && m.geschrieben[0].kopf.startsWith('PK'), 'ZIP geschrieben');
+    if (m.geschrieben[0] && m.geschrieben[0].daten) {
+      const { unzipSync } = require('fflate');
+      const inhalt = unzipSync(Uint8Array.from(m.geschrieben[0].daten));
+      const namen = Object.keys(inhalt);
+      console.log('ZIP:', namen.join(', '));
+      pruefe(namen.join('|') === 'Indirekte_Zeit_Muster_Mia_2026-09.pdf|Indirekte_Zeit_Schulbegleiter_Max_2026-09.pdf'
+        && namen.every((n) => String.fromCharCode(...inhalt[n].slice(0, 5)) === '%PDF-'), 'im ZIP je Mitarbeiter eine Auswertung');
+      const { PDFFile } = await import('../src/engine/file.js');
+      const { seitenDaten } = await import('../src/engine/nachweis.js');
+      const text = seitenDaten(new PDFFile(inhalt[namen[1]])).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
+      pruefe(text.includes('Schulbegleiter, Max') && text.includes('Einträge im Zeitraum') && /^(Mo|Di|Mi|Do|Fr) \d\d\.09\.2026/m.test(text), 'Auswertung im ZIP mit allen Einträgen');
+    }
+    pruefe((await page.textContent('#status')) === 'Gespeichert als Auswertungen_September.zip', 'Status nach dem Speichern des ZIP');
+
+    // eine PDF mit allen Mitarbeitern (die zuletzt gewaehlte Moeglichkeit hat jetzt den Fokus)
+    await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Documents\\Liste_September.pdf', geschrieben: [] }); });
+    await page.click('#btn-pdf');
+    await page.waitForTimeout(300);
+    pruefe(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'auswahl-zip', 'zuletzt gewählte Möglichkeit ist vorausgewählt');
+    await page.click('#auswahl-liste');
+    await page.waitForTimeout(1000);
+    m = await page.evaluate(() => window.__mock);
+    const ld = m.auswahl[m.auswahl.length - 1];
+    pruefe(ld.title === 'Liste aller Mitarbeiter als PDF speichern' && ld.defaultPath.endsWith('\\Indirekte_Zeit_Liste_2026-09.pdf'), `Dialog für die Liste (${ld.defaultPath})`);
+    if (m.geschrieben[0] && m.geschrieben[0].daten) {
+      const pdf = Uint8Array.from(m.geschrieben[0].daten);
+      fs.writeFileSync(path.join(OUT, `${schema}-liste.pdf`), pdf);
+      const { PDFFile } = await import('../src/engine/file.js');
+      const { seitenDaten } = await import('../src/engine/nachweis.js');
+      const zl = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' ')));
+      const mia = zl.find((z) => z.startsWith('Muster, Mia')) || '';
+      const max = zl.find((z) => z.startsWith('Schulbegleiter, Max')) || '';
+      console.log('LISTE:', mia, '/', max, '/', zl.find((z) => z.startsWith('Summe')));
+      pruefe(mia.endsWith('1,80') && mia.includes('30.09.2026') && mia.includes('Indirekte Zeit September 2026') && max.endsWith('0,60')
+        && zl.some((z) => z === 'Summe 2,40') && !zl.some((z) => z.startsWith('Einträge im Zeitraum')), 'Liste mit Name, Zeitraum, Stichtag, Bemerkung und Buchungswert, ohne Einzelaufstellung');
+    }
+    pruefe((await page.textContent('#status')) === 'Gespeichert als Liste_September.pdf', 'Status nach dem Speichern der Liste');
+    await page.evaluate(() => { window.__mock.datenMerken = false; });
 
     // schmales Fenster
     await page.setViewportSize({ width: 820, height: 560 });
