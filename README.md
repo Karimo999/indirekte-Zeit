@@ -6,6 +6,16 @@ und die **Gesamtstunden** ein. Fehlen die beiden Zeilen in der PDF (heutiger Kil
 
 Die Leistungsnachweise werden nur auf dem eigenen Rechner verarbeitet. Es wird nichts hochgeladen.
 
+## Herunterladen
+
+- **Windows:** [Indirekte-Zeit-Windows.exe](https://github.com/Karimo999/indirekte-Zeit/releases/latest/download/Indirekte-Zeit-Windows.exe)
+  herunterladen und öffnen. Falls Windows warnt: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Mac:** [Indirekte-Zeit-Mac.dmg](https://github.com/Karimo999/indirekte-Zeit/releases/latest/download/Indirekte-Zeit-Mac.dmg)
+  herunterladen, öffnen und „Indirekte Zeit“ in den Ordner „Programme“ ziehen. Beim ersten Start:
+  Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“.
+
+Die Links laden immer die neueste Version. Danach kommen Updates automatisch.
+
 ## Berechnung
 
 | Standort | Indirekte Stunden |
@@ -98,6 +108,7 @@ npm run tauri dev # App lokal starten (braucht Rust)
 | `test/` | Testfälle (Nachbauten des Kilanka-Layouts) und erwartete Werte |
 | `tools/testgen/` | Erzeugt die Testfälle mit Typst |
 | `tools/schriften/` | Erzeugt die Schrift für die Auswertungen (`src/engine/berichtSchrift.js`, Lato, Teilmenge) |
+| `.github/` | Tests bei jedem Push, Release (Installer, Signaturen, `latest.json`) und die einfachen Downloads mit festem Namen |
 | `.github/workflows/` | Tests und Release-Build |
 
 Neuer Standort: in `STANDORTE` einen Eintrag mit `id`, `name`, `kurz` und `berechne(n, direktCenti)`

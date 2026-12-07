@@ -1,0 +1,27 @@
+# Legt fuer das neueste Release die einfachen Downloads an (Indirekte-Zeit-Windows.exe, Indirekte-Zeit-Mac.dmg)
+# und schreibt die kurze Anleitung. Das Release-Skript macht das bei jeder neuen Version selbst;
+# dieser Ablauf ist fuer ein schon veroeffentlichtes Release: Actions -> Downloads aufbereiten -> Run workflow.
+name: Downloads aufbereiten
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  downloads:
+    name: Einfache Downloads für das neueste Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: release } = await github.rest.repos.getLatestRelease(context.repo);
+            core.info(`Release ${release.tag_name}`);
+            await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id: release.id });

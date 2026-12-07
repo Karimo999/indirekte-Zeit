@@ -1,5 +1,7 @@
 # Baut die Installer fuer Mac und Windows und veroeffentlicht sie als GitHub-Release.
 # Installierte Apps finden das neue Release ueber latest.json und aktualisieren sich selbst.
+# Zum Herunterladen gibt es zusaetzlich Indirekte-Zeit-Windows.exe und Indirekte-Zeit-Mac.dmg
+# (feste Namen, siehe .github/scripts/downloads.cjs).
 #
 # Neue Version veroeffentlichen:
 #   1. "version" in package.json erhoehen (z. B. 1.1.0 -> 1.2.0) und committen
@@ -119,7 +121,8 @@ jobs:
     needs: [vorbereiten, bauen]
     runs-on: ubuntu-latest
     steps:
-      - name: latest.json prüfen und Release freigeben
+      - uses: actions/checkout@v4
+      - name: latest.json prüfen, einfache Downloads anlegen und Release freigeben
         uses: actions/github-script@v7
         env:
           RELEASE_ID: ${{ needs.vorbereiten.outputs.release_id }}
@@ -140,5 +143,7 @@ jobs:
               if (!latest.platforms[p].signature) { core.setFailed(`latest.json: Signatur für ${p} fehlt.`); return; }
             }
             if (latest.version.replace(/^v/, '') !== process.env.VERSION) { core.setFailed('latest.json hat eine falsche Version.'); return; }
+            // Indirekte-Zeit-Windows.exe und Indirekte-Zeit-Mac.dmg mit kurzer Anleitung
+            if (!(await require('./.github/scripts/downloads.cjs')({ github, context, core, release_id }))) return;
             await github.rest.repos.updateRelease({ owner, repo, release_id, draft: false, make_latest: 'true' });
             core.info(`Version ${process.env.VERSION} ist veröffentlicht.`);
