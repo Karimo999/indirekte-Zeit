@@ -6,6 +6,7 @@ import { DE, standortById } from './nachweis.js';
 import { regelZeitnachweis } from './zeitnachweis.js';
 import { BERICHT_SCHRIFTEN } from './berichtSchrift.js';
 import { NeuePdf, Schrift, Zeichnung, pdfText, pdfDatum } from './pdfneu.js';
+import { UMSCHRIFT } from './namen.js';
 
 const SEITE = { b: 595.28, h: 841.89 };
 const L = 56;
@@ -35,18 +36,6 @@ const anzahl = (n, eins, mehr) => `${n} ${n === 1 ? eins : mehr}`;
 const stundenText = (h) => DE.format(Math.round(h * 100));
 const wochentag = (t) => WOCHENTAGE[(((t.ordinal + 4) % 7) + 7) % 7];
 const zeitText = (s) => String(s || '').replace(/\s*-\s*/g, '–');
-
-// Buchstaben, die sich nicht in Grundbuchstabe + Akzent zerlegen lassen, und Kyrillisch
-const UMSCHRIFT = {
-  Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss', Ł: 'L', ł: 'l', Đ: 'D', đ: 'd', Ð: 'D', ð: 'd',
-  Ø: 'O', ø: 'o', Æ: 'Ae', æ: 'ae', Œ: 'Oe', œ: 'oe', ı: 'i', Þ: 'Th', þ: 'th', Ħ: 'H', ħ: 'h',
-  Ё: 'Yo', ё: 'yo', Є: 'Ye', є: 'ye', І: 'I', і: 'i', Ї: 'Yi', ї: 'yi', Ґ: 'G', ґ: 'g',
-};
-'A B V G D E Zh Z I Y K L M N O P R S T U F Kh Ts Ch Sh Shch - Y - E Yu Ya'.split(' ').forEach((l, i) => {
-  const gross = String.fromCharCode(0x410 + i); // А bis Я
-  UMSCHRIFT[gross] = l === '-' ? '' : l;
-  UMSCHRIFT[gross.toLowerCase()] = l === '-' ? '' : l.toLowerCase();
-});
 
 /** Dateiname ohne Umlaute und Sonderzeichen: „Indirekte_Zeit_Mueller_Anna_2026-09.pdf“ */
 export function berichtDateiname(mitarbeiter, monat) {

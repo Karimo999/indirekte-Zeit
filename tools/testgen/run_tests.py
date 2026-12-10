@@ -40,7 +40,12 @@ for r in res:
         else:
             host=out
             orig=open(os.path.join(V,f),'rb').read(); new=open(host,'rb').read()
-            if not new.startswith(orig): problems.append('Original-Bytes veraendert')
+            if e.get('entfernt'):
+                # Rechnungsseiten entfernt: neue Datei, weniger Seiten, kein Text der Rechnung mehr
+                seiten = lambda pfad: int(re.search(r'Pages:\s+(\d+)', subprocess.run(['pdfinfo', pfad], capture_output=True, text=True).stdout).group(1))
+                if seiten(host) != seiten(os.path.join(V, f)) - len(e['entfernt']): problems.append('Seitenzahl nach dem Entfernen der Rechnung')
+                if 'Rechnung' in subprocess.run(['pdftotext', host, '-'], capture_output=True, text=True).stdout: problems.append('Rechnung steht noch in der PDF')
+            elif not new.startswith(orig): problems.append('Original-Bytes veraendert')
             chk=subprocess.run(['qpdf','--check',host],capture_output=True,text=True)
             if 'No syntax or stream encoding errors' not in chk.stdout: problems.append('qpdf: '+chk.stdout[-200:]+chk.stderr[-200:])
             txt=subprocess.run(['pdftotext','-layout',host,'-'],capture_output=True,text=True).stdout

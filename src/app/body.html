@@ -19,6 +19,7 @@
   <nav class="reiter" id="reiter" role="tablist" aria-label="Ansicht" hidden>
     <button type="button" role="tab" aria-selected="true" id="tab-nachweise">Leistungsnachweise<span class="anzahl" id="anz-nachweise"></span></button>
     <button type="button" role="tab" aria-selected="false" id="tab-stundenkonto">Stundenkonto<span class="anzahl" id="anz-stundenkonto"></span></button>
+    <button type="button" role="tab" aria-selected="false" id="tab-unterschriften">Unterschriften<span class="anzahl" id="anz-unterschriften"></span></button>
   </nav>
 
   <main class="inhalt">
@@ -27,11 +28,22 @@
       <button type="button" class="knopf haupt" id="btn-oeffnen-leer">Dateien öffnen …</button>
       <dl class="leer-arten">
         <dt>Leistungsnachweis (PDF)</dt>
-        <dd>Die App trägt die indirekten Stunden und die Gesamtstunden ein.</dd>
+        <dd>Die App trägt die indirekten Stunden und die Gesamtstunden ein, mit hinterlegter Unterschrift und ohne Rechnungsseite.</dd>
         <dt>Zeitnachweis (Excel)</dt>
         <dd>Die App berechnet die indirekte Zeit für das Stundenkonto in Kilanka, auf Wunsch als PDF.</dd>
       </dl>
       <p class="leer-text">Ganze Ordner und ZIP-Dateien aus Kilanka gehen auch.</p>
+    </section>
+
+    <section class="unterschriften" id="unterschriften" hidden>
+      <div class="u-kopf">
+        <div class="u-erklaerung">
+          <p class="u-titel">Unterschriften der Fachkräfte</p>
+          <p class="leise">Bild der Unterschrift (PNG oder JPG), der Dateiname ist der Name der Fachkraft, z.&nbsp;B. „Anisimova Viktoriya.png“. Die App setzt die Unterschrift in die Leistungsnachweise dieser Fachkraft ein, so groß wie in Kilanka.</p>
+        </div>
+        <button type="button" class="knopf" id="btn-unterschrift">Unterschriften hinzufügen …</button>
+      </div>
+      <div class="u-liste" id="u-liste" role="list" aria-label="Hinterlegte Unterschriften"></div>
     </section>
 
     <section class="arbeit" id="arbeit" hidden>
@@ -73,3 +85,4 @@
   </div>
 </div>
 <input type="file" id="datei-eingabe" multiple accept=".pdf,.zip,.xlsx,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+<input type="file" id="bild-eingabe" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" hidden>

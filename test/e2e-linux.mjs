@@ -28,6 +28,8 @@ writeFileSync(join(ORDNER, 'Export.zip'), zipSync({
   'Export/Muster.pdf': readFileSync(join(F, '01_muster_sept.pdf')),
 }));
 writeFileSync(join(ORDNER, 'Notiz.txt'), 'kein pdf');
+// Bild im Ordner mit Nachweisen: wird beim Ablegen im Reiter Leistungsnachweise nicht als Unterschrift genommen
+copyFileSync(join(F, 'unterschrift_schulbegleiter_max.png'), join(ORDNER, 'Schulbegleiter Max.png'));
 // Zeitnachweis (Excel) eines Mitarbeiters in eigenem Ordner
 const EXCEL = '/tmp/indirekte-zeit-e2e/Zeitnachweise/Zeitnachweis_Mia.xlsx';
 mkdirSync(dirname(EXCEL), { recursive: true });
@@ -36,6 +38,18 @@ copyFileSync(join(F, 'zeitnachweis_muster_mia_2026-09.xlsx'), EXCEL);
 const EXCEL2 = '/tmp/indirekte-zeit-e2e/Zeitnachweise2/Zeitnachweis_Max.xlsx';
 mkdirSync(dirname(EXCEL2), { recursive: true });
 copyFileSync(join(F, 'zeitnachweis_schulbegleiter_max_2026-09.xlsx'), EXCEL2);
+
+// Unterschriften (Bilder) und ein Kilanka-„Bericht“ mit Rechnungsseiten
+const UNTERSCHRIFTEN = '/tmp/indirekte-zeit-e2e/Unterschriften';
+mkdirSync(UNTERSCHRIFTEN, { recursive: true });
+copyFileSync(join(F, 'unterschrift_schulbegleiter_max.png'), join(UNTERSCHRIFTEN, 'Schulbegleiter Max.png'));
+copyFileSync(join(F, 'unterschrift_foto.jpg'), join(UNTERSCHRIFTEN, 'Ole Fachkraft.jpg'));
+const BERICHT = '/tmp/indirekte-zeit-e2e/Bericht/Bericht_Sammel.pdf';
+mkdirSync(dirname(BERICHT), { recursive: true });
+copyFileSync(join(F, '24_bericht_sammel.pdf'), BERICHT);
+// gespeicherte Unterschriften der App (Datenordner unter Linux) vor dem Test entfernen
+const DATENORDNER = join(process.env.XDG_DATA_HOME || join(process.env.HOME, '.local/share'), 'de.synofacio.indirektezeit');
+rmSync(join(DATENORDNER, 'unterschriften.json'), { force: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WD = 'http://127.0.0.1:4444';
@@ -79,6 +93,7 @@ try {
   const zeilen = await js('return [...document.querySelectorAll(".zeile")].map((z) => z.innerText.replace(/\\s*\\n+\\s*/g, " | "))');
   console.log(zeilen.join('\n'));
   pruefe(zeilen.length === 7, `7 Nachweise aus Ordner, Unterordner und ZIP (${zeilen.length})`);
+  pruefe((await js('return document.getElementById("anz-unterschriften").textContent')) === '', 'Bild im Nachweis-Ordner nicht als Unterschrift übernommen');
   pruefe(zeilen.some((z) => z.includes('Begleitkind_Oktober.pdf') && z.includes('1,40') && z.includes('32,23')), 'Oktober 1,40 / 32,23');
   pruefe(zeilen.some((z) => z.startsWith('Langer, Paul') && z.includes('Nicht eingetragen')), 'Fehlerfall angezeigt');
   const status = await js('return document.getElementById("status").textContent');
@@ -218,6 +233,48 @@ try {
     pruefe(zl.some((z) => z.startsWith('Muster, Mia') && z.endsWith('1,80')) && zl.some((z) => z.startsWith('Schulbegleiter, Max') && z.endsWith('0,60'))
       && zl.includes('Summe 2,40') && !zl.some((z) => z.startsWith('Einträge im Zeitraum')), 'Inhalt der Liste');
   }
+
+  // Unterschriften: Bilder ablegen, im Datenordner gespeichert, in den Bericht eingesetzt, Rechnungsseiten weg
+  await js('document.getElementById("btn-leeren").click(); document.getElementById("st-segeberg").click(); document.getElementById("tab-unterschriften").click()');
+  // ganzen Ordner mit Unterschriften ablegen (im Reiter Unterschriften werden Bilder aus Ordnern genommen)
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: arguments[0], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`,
+  [[UNTERSCHRIFTEN]]);
+  await sleep(4000);
+  const namenU = await js('return [...document.querySelectorAll(".u-zeile .name")].map((x) => x.textContent)');
+  const st7 = await js('return document.getElementById("status").textContent');
+  pruefe(namenU.join('|') === 'Ole Fachkraft|Schulbegleiter Max' && st7 === '2 Unterschriften hinterlegt.', `Unterschriften hinterlegt (WebKit): ${namenU.join(', ')} – ${st7}`);
+  const dateiU = join(DATENORDNER, 'unterschriften.json');
+  pruefe(existsSync(dateiU) && JSON.parse(readFileSync(dateiU, 'utf8')).unterschriften.length === 2, 'Unterschriften im Datenordner der App gespeichert');
+  await bild('9-unterschriften.png');
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [BERICHT]);
+  await sleep(2500);
+  const kopf = await js('return document.getElementById("detail-kopf").innerText');
+  pruefe(kopf.includes('2 Rechnungsseiten werden weggelassen') && kopf.includes('Unterschrift eingefügt: Schulbegleiter Max'), 'Bericht: Rechnung weg, Unterschrift eingefügt');
+  await sleep(1500);
+  await bild('10-bericht.png');
+  const berichtZiel = join(ZIEL, 'Bericht ergaenzt');
+  await js(`window.__TAURI__.dialog.save = async () => ${JSON.stringify(berichtZiel)};`);
+  await js('document.getElementById("btn-speichern").click()');
+  await sleep(1500);
+  if (existsSync(berichtZiel + '.pdf')) {
+    const seiten = seitenDaten(new PDFFile(new Uint8Array(readFileSync(berichtZiel + '.pdf'))));
+    const text = seiten.flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
+    const bilder = seiten.map((x) => x.grafik.filter((g) => g.art === 'bild' && g.y1 < 600).length).join('/');
+    pruefe(seiten.length === 2 && !text.includes('Rechnung') && bilder === '1/1', `gespeicherter Bericht: ${seiten.length} Seiten, Unterschriften ${bilder}`);
+  } else pruefe(false, 'Bericht nicht gespeichert');
+  pruefe(readFileSync(BERICHT).equals(readFileSync(join(F, '24_bericht_sammel.pdf'))), 'Bericht (Original) unverändert');
+
+  // Neustart: die Unterschriften kommen aus dem Datenordner
+  await wd('DELETE', `/session/${session}`);
+  session = null;
+  await sleep(1000);
+  const s2 = await wd('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: APP } } } });
+  session = s2.sessionId;
+  await sleep(2500);
+  const anzahlNeu = await wd('POST', `/session/${session}/execute/sync`, { script: 'return document.getElementById("anz-unterschriften").textContent', args: [] });
+  pruefe(anzahlNeu === '2', 'nach dem Neustart: 2 Unterschriften geladen');
 } catch (e) {
   fehler++;
   console.log('ABBRUCH:', e.message);

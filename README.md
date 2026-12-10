@@ -2,7 +2,9 @@
 
 Desktop-App für Mac und Windows. Sie trägt in Kilanka-Leistungsnachweise (PDF) die **indirekten Stunden**
 und die **Gesamtstunden** ein. Fehlen die beiden Zeilen in der PDF (heutiger Kilanka-Stand mit nur
-„Summe“), fügt die App sie unter „Summe“ im Stil der Tabelle ein.
+„Summe“), fügt die App sie unter „Summe“ im Stil der Tabelle ein. Ist für die betreuende Fachkraft eine
+**Unterschrift** hinterlegt, setzt die App sie über die Linie „die Richtigkeit bestätigt“. Beim „Bericht“
+aus Kilanka (Rechnung + Leistungsnachweis) lässt sie die **Rechnungsseite** weg.
 
 Die Leistungsnachweise werden nur auf dem eigenen Rechner verarbeitet. Es wird nichts hochgeladen.
 
@@ -35,7 +37,18 @@ zwei Nachkommastellen, kaufmännisch gerundet.
    öffnet sich „Speichern unter“, bei mehreren wählst du den Ordner. Die ergänzten Dateien heißen
    `…_ergaenzt.pdf`; gibt es eine Datei dort schon, fragt die App vor dem Ersetzen. Das Original wird nie
    überschrieben.
-4. Reiter **Stundenkonto**: die indirekte Zeit je Mitarbeiter und Monat, mit Stichtag, Buchungswert und
+   - Kilanka-„Bericht“ (Rechnung vor dem Nachweis, auch mehrere hintereinander): die Rechnungsseiten
+     erkennt die App am Inhalt (Rechnungsnummer, Positionstabelle) und speichert nur die Leistungsnachweise.
+     Die neue Datei enthält nichts mehr von der Rechnung.
+4. Reiter **Unterschriften**: Bilder der Unterschriften (PNG oder JPG, Scan oder Handyfoto) hineinziehen
+   oder **Unterschriften hinzufügen …**. Der Dateiname ist der Name der Fachkraft, z. B.
+   `Anisimova Viktoriya.png` (Reihenfolge, Komma, Unterstriche und Umlaute egal). Die App macht das Papier
+   durchsichtig, schneidet den Rand ab und speichert die Unterschriften auf dem Rechner (bleiben bei Updates).
+   - Passt der Name zur „Betreuenden Fachkraft“ im Nachweis, kommt die Unterschrift über die Linie
+     „die Richtigkeit bestätigt“: mittig, höchstens 28 pt hoch (wie in Kilanka), nie breiter als die Linie.
+   - Steht dort schon eine Unterschrift (z. B. aus der Kilanka-App), bleibt sie unverändert.
+   - Damit über der Linie Platz bleibt, gehen eingefügte Zeilen dort nur bis zur Stundenspalte.
+5. Reiter **Stundenkonto**: die indirekte Zeit je Mitarbeiter und Monat, mit Stichtag, Buchungswert und
    Bemerkung zum Kopieren. In Kilanka als manuelle Buchung eintragen: **Mitarbeiter → Konten →
    Stundenkonto → Plus**.
    - Aus Zeitnachweisen (Excel) zählen alle Einträge mit Klient (ein Eintrag mit Klient ist ein
@@ -57,7 +70,9 @@ Kilanka lässt von außen keine Buchungen zu (API und Applets können nur lesen)
 manuell: eine Buchung pro Mitarbeiter und Monat.
 
 Die Originaldatei bleibt unverändert. Die ergänzte Datei enthält das Original Byte für Byte plus eine
-angehängte Ergänzung. Vor dem Speichern liest die App das Ergebnis noch einmal und prüft die Werte.
+angehängte Ergänzung. Nur beim Bericht mit Rechnung schreibt die App eine neue Datei mit den unveränderten
+Seiten des Leistungsnachweises. Vor dem Speichern liest die App das Ergebnis noch einmal und prüft die Werte
+und die Unterschrift.
 
 ## Installieren
 
@@ -102,9 +117,9 @@ npm run tauri dev # App lokal starten (braucht Rust)
 
 | Pfad | Inhalt |
 |---|---|
-| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung, Zeitnachweise (`zeitnachweis.js`), Auswertung als PDF (`bericht.js`) |
-| `src/app/` | Oberfläche (`ui.js`), Anbindung an die Desktop-App (`desktop.js`) und Testversion (`artefakt.js`) |
-| `src-tauri/` | Desktop-Rahmen (Tauri): Dateien lesen und schreiben, Updates |
+| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung, Rechnungsseiten entfernen (`seiten.js`), Unterschrift setzen (`unterschrift.js`, Namen vergleichen in `namen.js`), Zeitnachweise (`zeitnachweis.js`), Auswertung als PDF (`bericht.js`) |
+| `src/app/` | Oberfläche (`ui.js`), Unterschrift aus Bild aufbereiten (`bild.js`), Anbindung an die Desktop-App (`desktop.js`) und Testversion (`artefakt.js`) |
+| `src-tauri/` | Desktop-Rahmen (Tauri): Dateien lesen und schreiben, Unterschriften im Datenordner der App, Updates |
 | `test/` | Testfälle (Nachbauten des Kilanka-Layouts) und erwartete Werte |
 | `tools/testgen/` | Erzeugt die Testfälle mit Typst |
 | `tools/schriften/` | Erzeugt die Schrift für die Auswertungen (`src/engine/berichtSchrift.js`, Lato, Teilmenge) |

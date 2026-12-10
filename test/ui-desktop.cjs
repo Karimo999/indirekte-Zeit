@@ -41,6 +41,10 @@ const DATEIEN = {
   'C:\\Users\\Moritz\\Downloads\\Max_September.pdf': b64('01_muster_sept.pdf'),
   'C:\\Users\\Moritz\\Downloads\\Tabelle.xlsx': Buffer.from('PK kaputt').toString('base64'),
   'C:\\Users\\Moritz\\Downloads\\Zeitnachweis_Volker.xlsx': b64('zeitnachweis_viel_volker_2026-10.xlsx'),
+  'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Schulbegleiter_Max.png': b64('unterschrift_schulbegleiter_max.png'),
+  'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Ole Fachkraft.jpg': b64('unterschrift_foto.jpg'),
+  'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Scan.png': b64('unterschrift_schulbegleiter_max.png'),
+  'C:\\Users\\Moritz\\Desktop\\Bericht_Sammel.pdf': b64('24_bericht_sammel.pdf'),
 };
 const ORDNER = { 'C:\\Users\\Moritz\\Downloads\\Kilanka': ['C:\\Users\\Moritz\\Downloads\\Kilanka\\A.pdf', 'C:\\Users\\Moritz\\Downloads\\Kilanka\\B.pdf'] };
 
@@ -68,6 +72,8 @@ function mock({ dateien, ordner }) {
         }
         if (cmd === 'vorhandene_dateien') return args.namen.filter((n) => (m.vorhanden || []).includes(n));
         if (cmd === 'im_ordner_zeigen') { m.gezeigt = args.pfad; return null; }
+        if (cmd === 'unterschriften_laden') return m.unterschriftenDatei || '';
+        if (cmd === 'unterschriften_speichern') { m.unterschriftenDatei = args.inhalt; return null; }
         throw new Error('unbekannter Befehl ' + cmd);
       },
     },
@@ -118,8 +124,9 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     await page.goto('http://localhost:8766/');
     await page.waitForTimeout(600);
     await page.screenshot({ path: path.join(OUT, `${schema}-1-leer.png`) });
-    // Startbildschirm: ein Knopf in der Mitte, keine Reiter, kein Speichern
-    pruefe(await page.isVisible('#btn-oeffnen-leer') && await page.isHidden('#btn-oeffnen') && await page.isHidden('#reiter') && await page.isHidden('#btn-speichern'), 'Startbildschirm aufgeräumt');
+    // Startbildschirm: ein Knopf in der Mitte, Reiter ohne Zahlen (Unterschriften erreichbar), kein Speichern
+    pruefe(await page.isVisible('#btn-oeffnen-leer') && await page.isHidden('#btn-oeffnen') && await page.isVisible('#tab-unterschriften')
+      && (await page.textContent('#anz-nachweise')) === '' && await page.isHidden('#btn-speichern'), 'Startbildschirm aufgeräumt');
     await page.evaluate(() => { window.__mock.naechsteAuswahl = null; });
     await page.click('#btn-oeffnen-leer');
     await page.waitForTimeout(200);
@@ -418,6 +425,84 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     }
     pruefe((await page.textContent('#status')) === 'Gespeichert als Liste_September.pdf', 'Status nach dem Speichern der Liste');
     await page.evaluate(() => { window.__mock.datenMerken = false; });
+
+    // ------------------------------------------------ Unterschriften (Reiter, Bilder aufbereiten, einsetzen)
+    await page.click('#btn-leeren');
+    await page.click('#tab-unterschriften');
+    pruefe(await page.isVisible('#unterschriften') && (await page.textContent('#u-liste')).includes('Noch keine Unterschriften'), 'Reiter Unterschriften: leer mit Hinweis');
+    pruefe(await page.isHidden('#btn-leeren') && await page.isHidden('#btn-speichern'), 'Unterschriften: kein „Liste leeren“/„Speichern“');
+    await ablegen(page, [
+      'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Schulbegleiter_Max.png',
+      'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Ole Fachkraft.jpg',
+      'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Scan.png',
+    ]);
+    await page.waitForTimeout(2500);
+    let namenU = await page.$$eval('.u-zeile .name', (xs) => xs.map((x) => x.textContent));
+    pruefe(namenU.join('|') === 'Ole Fachkraft|Schulbegleiter Max', 'zwei Unterschriften hinterlegt: ' + namenU.join(', '));
+    const stU = await page.textContent('#status');
+    pruefe(stU.includes('2 Unterschriften hinterlegt') && stU.includes('Scan.png') && stU.includes('Vor- und Nachnamen'), 'Meldung mit Hinweis zum Dateinamen: ' + stU);
+    pruefe((await page.textContent('#anz-unterschriften')) === '2', 'Anzahl im Reiter Unterschriften');
+    m = await page.evaluate(() => window.__mock);
+    const gespeichertU = JSON.parse(m.unterschriftenDatei || '{}');
+    pruefe(gespeichertU.unterschriften && gespeichertU.unterschriften.length === 2, 'Unterschriften auf dem Rechner gespeichert');
+    // aufbereitet: zugeschnitten, Hintergrund durchsichtig, Tintenfarbe blau
+    const infos = await page.evaluate(() => [...document.querySelectorAll('.u-bild img')].map((i) => ({ b: i.naturalWidth, h: i.naturalHeight })));
+    console.log('Unterschriften:', JSON.stringify(infos), JSON.stringify(gespeichertU.unterschriften.map((u) => [u.name, u.breite, u.hoehe, u.farbe])));
+    const foto = gespeichertU.unterschriften.find((u) => u.name === 'Ole Fachkraft');
+    pruefe(foto && foto.breite <= 900 && foto.hoehe <= 320 && foto.breite / foto.hoehe > 3 && foto.farbe[2] > foto.farbe[0] + 40, 'Foto aufbereitet (zugeschnitten ohne Staubkorn, verkleinert, blaue Tinte)');
+    await page.screenshot({ path: path.join(OUT, `${schema}-11-unterschriften.png`) });
+
+    // Bericht aus Kilanka (Rechnung + Nachweis, zweimal): Rechnungsseiten weg, Unterschriften eingesetzt
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Bericht_Sammel.pdf']);
+    await page.waitForTimeout(1500);
+    pruefe((await page.getAttribute('#tab-nachweise', 'aria-selected')) === 'true', 'nach dem Ablegen der PDF: Reiter Leistungsnachweise');
+    zx = await zeilen(page);
+    pruefe(zx.length === 2 && zx[0].startsWith('Begleitkind, Maxime') && zx[1].startsWith('Kind, Emil'), 'zwei Nachweise, keine Zeile für die Rechnungen: ' + zx.join(' / '));
+    let detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('2 Rechnungsseiten werden weggelassen') && detail.includes('Unterschrift eingefügt: Schulbegleiter Max'), 'Detail: Rechnung weg, Unterschrift eingefügt');
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: path.join(OUT, `${schema}-12-bericht.png`) });
+    await page.click('.zeile >> nth=1');
+    detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('Unterschrift eingefügt: Ole Fachkraft'), 'zweiter Nachweis: Unterschrift aus dem Foto');
+    // speichern: nur die Nachweis-Seiten, mit zwei Unterschriften
+    await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Desktop\\Bericht_Sammel_ergaenzt.pdf', geschrieben: [], datenMerken: true }); });
+    await page.click('#btn-speichern');
+    await page.waitForTimeout(800);
+    m = await page.evaluate(() => window.__mock);
+    if (m.geschrieben[0] && m.geschrieben[0].daten) {
+      const pdf = Uint8Array.from(m.geschrieben[0].daten);
+      fs.writeFileSync(path.join(OUT, `${schema}-bericht-ergaenzt.pdf`), pdf);
+      const { PDFFile } = await import('../src/engine/file.js');
+      const { seitenDaten } = await import('../src/engine/nachweis.js');
+      const seiten = seitenDaten(new PDFFile(pdf));
+      const text = seiten.flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
+      const bilder = seiten.map((x) => x.grafik.filter((g) => g.art === 'bild' && g.y1 < 600).length);
+      pruefe(seiten.length === 2 && !text.includes('Rechnung') && text.includes('Indirekte Stunden gesamt') && bilder.join() === '1,1', `gespeichert: ${seiten.length} Seiten, Unterschriften ${bilder.join('/')}`);
+    } else pruefe(false, 'Bericht nicht gespeichert');
+    // Unterschrift entfernen: Nachweise werden neu berechnet
+    await page.click('#tab-unterschriften');
+    await page.click('.u-zeile >> nth=0 >> button');
+    await page.waitForTimeout(500);
+    namenU = await page.$$eval('.u-zeile .name', (xs) => xs.map((x) => x.textContent));
+    m = await page.evaluate(() => window.__mock);
+    pruefe(namenU.join('|') === 'Schulbegleiter Max' && JSON.parse(m.unterschriftenDatei).unterschriften.length === 1, 'Unterschrift entfernt und gespeichert');
+    await page.click('#tab-nachweise');
+    await page.click('.zeile >> nth=1');
+    detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('Keine Unterschrift für Fachkraft, Ole hinterlegt') && (await page.textContent('#status')).includes('1 ohne hinterlegte Unterschrift'), 'fehlende Unterschrift wird genannt');
+    zx = await zeilen(page);
+    pruefe(!zx.some((z) => z.includes('Gespeichert')) && !(await page.isDisabled('#btn-speichern')), 'geänderte Datei kann wieder gespeichert werden');
+    // neu starten: Unterschriften kommen aus der Datei
+    const dateiU = m.unterschriftenDatei;
+    const page2 = await ctx.newPage();
+    await page2.addInitScript(mock, { dateien: DATEIEN, ordner: ORDNER });
+    await page2.addInitScript((t) => { window.__mock.unterschriftenDatei = t; }, dateiU);
+    await page2.goto('http://localhost:8766/');
+    await page2.waitForTimeout(800);
+    pruefe((await page2.textContent('#anz-unterschriften')) === '1', 'nach dem Neustart: Unterschrift wieder da');
+    await page2.close();
+    await page.click('#btn-leeren');
 
     // schmales Fenster
     await page.setViewportSize({ width: 820, height: 560 });

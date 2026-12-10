@@ -52,9 +52,12 @@ def nachweis(name, fachkraft, zeitraum, bewilligt, rows, min_per_day=12):
     indirekt = Decimal(len(days)) * Decimal(min_per_day) / Decimal(60)
     gesamt = direkt + indirekt
     clean = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+    nach, _, vor = name.partition(", ")
+    betrag = f"{(direkt * Decimal('44.25')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
     return {
         "name": name, "fachkraft": fachkraft, "zeitraum": zeitraum, "bewilligt": bewilligt,
         "rows": clean, "direkt": de(direkt), "indirekt": de(indirekt), "gesamt": de(gesamt),
+        "rechnung_name": f"{vor} {nach}".strip(), "betrag": betrag.replace(",", "X").replace(".", ",").replace("X", "."),
         "_expect": {"tage": len(days), "direkt": de(direkt), "indirekt": de(indirekt), "gesamt": de(gesamt), "fachkraft": fachkraft,
                     "pinneberg": pinneberg(direkt, zeitraum)},
     }
@@ -202,18 +205,30 @@ if __name__ == "__main__":
     CASES["20_einfuegen_seitenende"] = ("alt", [viele_eintraege(38)])
     CASES["21_kein_platz"] = ("alt", [viele_eintraege(39)], {"_label": "kein_platz"})
     CASES["22_pinneberg_einfuegen"] = ("alt", [pinneberg_fall(4200, "Grenze, Drueber")])
-    expected = {}
+    # Kilanka-„Bericht“: Rechnung vor dem Nachweis, Linie als Flaeche, ohne Unterschrift (heutiger Export)
+    bericht = {"rechnung": True, "unterschrift_bild": False, "linie": "flaeche"}
+    CASES["23_bericht_rechnung"] = ("alt", [oktober_real()], {**bericht, "_erwartet": {"entfernt": [1], "unterschriften": ["eingefuegt"]}})
+    CASES["24_bericht_sammel"] = ("alt", [september_muster(), kurz("Kind, Emil", 9)],
+                                  {**bericht, "_erwartet": {"entfernt": [1, 3], "unterschriften": ["eingefuegt", "fehlt"]}})
+    CASES["25_unterschrift_vorhanden"] = ("alt", [oktober_real()], {"linie": "flaeche", "_erwartet": {"unterschriften": ["vorhanden"]}})
+    # nur bestimmte Faelle erzeugen: python3 gen.py 23_ 24_
+    auswahl = sys.argv[1:]
+    if auswahl:
+        CASES = {k: v for k, v in CASES.items() if any(k.startswith(a) for a in auswahl)}
+    exp_pfad = os.path.join(OUT, "expected.json")
+    expected = json.load(open(exp_pfad)) if auswahl and os.path.exists(exp_pfad) else {}
     for name, fall in CASES.items():
         variant, nws = fall[0], fall[1]
         optionen = dict(fall[2]) if len(fall) > 2 else {}
         label = optionen.pop("_label", variant)
+        extra = optionen.pop("_erwartet", {})
         # TYPST_PYTHON_ALT: Python mit aelterer typst-Version (z. B. 0.13) fuer eine zweite Fassung jedes Falls
         pfade = [compile_case(name, variant, nws, os.environ.get("TYPST_PYTHON_ALT", sys.executable), "", optionen)]
         if os.environ.get("TYPST_PYTHON_ALT"):
             pfade.append(compile_case(name, variant, nws, sys.executable, "__typst015", optionen))
         exp = [n["_expect"] for n in nws]
         for p in pfade:
-            expected[os.path.basename(p)] = {"variant": label, "nachweise": exp}
+            expected[os.path.basename(p)] = {"variant": label, "nachweise": exp, **extra}
         print(name, label, exp)
     with open(os.path.join(OUT, "expected.json"), "w") as f:
         json.dump(expected, f, ensure_ascii=False, indent=1)

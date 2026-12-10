@@ -1,28 +1,33 @@
 // Testversion im Browser (claude.ai-Artefakt): Dateien per Auswahl/Ablegen, Speichern als Download.
 import { zipSync } from 'fflate';
 import { starte, istErgaenzt } from './ui.js';
+import { istBild } from './bild.js';
 
 /* global __VERSION__ */
 const PDFJS = '4.10.38';
 
 async function ausFiles(files) {
   const dateien = [];
+  const bilder = [];
   const fehler = [];
   for (const f of files) {
     const name = f.name || 'Datei.pdf';
-    if (!/\.(pdf|zip|xlsx)$/i.test(name)) { fehler.push(`${name} ist keine PDF-, Excel- oder ZIP-Datei.`); continue; }
+    const bild = istBild(name);
+    if (!bild && !/\.(pdf|zip|xlsx)$/i.test(name)) { fehler.push(`${name} ist keine PDF-, Excel-, ZIP- oder Bilddatei.`); continue; }
     if (istErgaenzt(name)) continue;
     try {
-      dateien.push({ name, bytes: new Uint8Array(await f.arrayBuffer()), quelle: {}, schluessel: `${name}|${f.size}` });
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (bild) bilder.push({ name, bytes });
+      else dateien.push({ name, bytes, quelle: {}, schluessel: `${name}|${f.size}` });
     } catch (_) {
       fehler.push(`${name} konnte nicht gelesen werden.`);
     }
   }
-  return { dateien, fehler };
+  return { dateien, bilder, fehler };
 }
 
-/** abgelegte Dateien und Ordner lesen */
-async function ausDrop(dt) {
+/** abgelegte Dateien und Ordner lesen (Bilder aus Ordnern nur im Reiter „Unterschriften“) */
+async function ausDrop(dt, opt = {}) {
   const items = [...(dt.items || [])].filter((i) => i.kind === 'file');
   const eintraege = items.map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
   if (!eintraege.some((e) => e && e.isDirectory)) return ausFiles([...dt.files]);
@@ -46,7 +51,33 @@ async function ausDrop(dt) {
     } else resolve();
   });
   for (const e of eintraege) await lese(e);
-  return ausFiles(files.filter((f) => /\.(pdf|zip|xlsx)$/i.test(f.name)));
+  return ausFiles(files.filter((f) => /\.(pdf|zip|xlsx)$/i.test(f.name) || (opt.bilderAusOrdnern && istBild(f.name))));
+}
+
+const UNTERSCHRIFTEN = 'unterschriften';
+
+/** Dateiauswahl über ein verstecktes Eingabefeld (Dateien oder Bilder) */
+function auswaehlen(id) {
+  const eingabe = document.getElementById(id);
+  return new Promise((resolve) => {
+    let fertig = false;
+    const ende = (wert) => {
+      if (fertig) return;
+      fertig = true;
+      eingabe.removeEventListener('change', beiAuswahl);
+      eingabe.removeEventListener('cancel', beiAbbruch);
+      resolve(wert);
+    };
+    const beiAuswahl = () => {
+      const files = [...eingabe.files];
+      eingabe.value = '';
+      ende(files.length ? ausFiles(files) : null);
+    };
+    const beiAbbruch = () => ende(null);
+    eingabe.addEventListener('change', beiAuswahl);
+    eingabe.addEventListener('cancel', beiAbbruch);
+    eingabe.click();
+  });
 }
 
 let downloadsCap;
@@ -78,26 +109,20 @@ starte({
     { lib: `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS}/pdf.min.mjs`, worker: `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS}/pdf.worker.min.mjs` },
   ],
   oeffnen() {
-    const eingabe = document.getElementById('datei-eingabe');
-    return new Promise((resolve) => {
-      let fertig = false;
-      const ende = (wert) => {
-        if (fertig) return;
-        fertig = true;
-        eingabe.removeEventListener('change', beiAuswahl);
-        eingabe.removeEventListener('cancel', beiAbbruch);
-        resolve(wert);
-      };
-      const beiAuswahl = () => {
-        const files = [...eingabe.files];
-        eingabe.value = '';
-        ende(files.length ? ausFiles(files) : null);
-      };
-      const beiAbbruch = () => ende(null);
-      eingabe.addEventListener('change', beiAuswahl);
-      eingabe.addEventListener('cancel', beiAbbruch);
-      eingabe.click();
-    });
+    return auswaehlen('datei-eingabe');
+  },
+  bilderOeffnen() {
+    return auswaehlen('bild-eingabe');
+  },
+  unterschriftenLaden: async () => {
+    try { return localStorage.getItem(UNTERSCHRIFTEN) || ''; } catch (_) { return ''; }
+  },
+  unterschriftenSpeichern: async (inhalt) => {
+    try {
+      localStorage.setItem(UNTERSCHRIFTEN, inhalt);
+    } catch (_) {
+      throw new Error('im Browser ist dafür kein Platz');
+    }
   },
   ziehenEinrichten(cb) {
     let tiefe = 0;
@@ -118,7 +143,8 @@ starte({
       e.preventDefault();
       tiefe = 0;
       const dt = e.dataTransfer;
-      cb.ablegen(() => ausDrop(dt));
+      // ausDrop liest die Eintraege noch waehrend des Ereignisses (danach sind sie nicht mehr lesbar)
+      cb.ablegen((opt) => ausDrop(dt, opt));
     });
   },
   async speichern(liste, opt = {}) {

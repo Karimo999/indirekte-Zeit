@@ -5,6 +5,9 @@ import { verarbeite, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '.
 import { leseZeitnachweis, berechneZeitnachweis } from '../engine/zeitnachweis.js';
 import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname } from '../engine/bericht.js';
 import { istBericht } from '../engine/pdfneu.js';
+import { namensTeile, namensSchluessel } from '../engine/namen.js';
+import { unterschriftenAlsText, unterschriftenAusText } from '../engine/unterschrift.js';
+import { unterschriftAusBild, vorschauUrl, nameAusDatei } from './bild.js';
 
 export const SUFFIX = '_ergaenzt';
 
@@ -209,7 +212,8 @@ export function starte(p) {
     standort: standortById(speicher.get('standort') || 'segeberg').id,
     dateien: [],
     auswahl: null, // { id, nachweis }
-    ansicht: 'nachweise', // oder 'stundenkonto'
+    ansicht: 'nachweise', // oder 'stundenkonto', 'unterschriften'
+    unterschriften: [], // hinterlegte Unterschriften {name, breite, hoehe, farbe, alpha}
     maAuswahl: null, // Schluessel der gewaehlten Mitarbeiter-Gruppe
     beschaeftigt: false,
     zuletzt: null, // zuletzt gespeicherte Datei (fuer „Im Ordner zeigen“)
@@ -225,6 +229,10 @@ export function starte(p) {
   }
   function standardStatus(gruppen) {
     $('btn-zeigen').hidden = true;
+    if (state.ansicht === 'unterschriften') {
+      const k = state.unterschriften.length;
+      return status(k ? anzahl(k, 'Unterschrift hinterlegt', 'Unterschriften hinterlegt') : '');
+    }
     if (!state.dateien.length) return status('');
     if (state.ansicht === 'stundenkonto') {
       const g = gruppen || mitarbeiterGruppen(state.dateien, state.standort);
@@ -237,38 +245,85 @@ export function starte(p) {
     const gespeichert = zeilen.filter(({ d, n }) => n && n.status === 'bereit' && d.gespeichert).length;
     const schon = zeilen.filter(({ n }) => n && n.status === 'bereitsErgaenzt').length;
     const fehler = zeilen.filter(({ n }) => !n || n.status === 'fehler').length;
+    const ohneUnterschrift = zeilen.filter(({ n }) => n && n.unterschrift && n.unterschrift.status === 'fehlt').length;
     const teile = [];
     if (bereit) teile.push(`${bereit} ${bereit === 1 ? 'Nachweis' : 'Nachweise'} bereit`);
     if (gespeichert) teile.push(`${gespeichert} gespeichert`);
     if (schon) teile.push(`${schon} bereits ergänzt`);
     if (fehler) teile.push(`${fehler} nicht eingetragen`);
+    if (ohneUnterschrift) teile.push(`${ohneUnterschrift} ohne hinterlegte Unterschrift`);
     status(teile.join(' · '));
   }
 
   // ---------------------------------------------------------------- Dateien
+  const optionen = () => ({ unterschriften: state.unterschriften });
+  const gleicheBytes = (a, b) => (!a && !b) || (!!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]));
+
+  /** Leistungsnachweise neu berechnen (z. B. nach neuen Unterschriften); „gespeichert“ bleibt, wenn sich nichts ändert */
+  function alleNeuBerechnen() {
+    for (const d of state.dateien) {
+      if (istZeitnachweis(d)) continue;
+      const alt = d.ergebnis;
+      try {
+        d.ergebnis = verarbeite(d.bytes, state.standort, optionen());
+      } catch (_) {
+        d.ergebnis = { nachweise: [], ausgabe: null, fehler: 'Unerwarteter Fehler beim Lesen dieser Datei.', eintragungen: [], entfernt: [] };
+      }
+      if (!gleicheBytes(alt.ausgabe, d.ergebnis.ausgabe)) d.gespeichert = null;
+    }
+    dokumente.clear();
+  }
+
+  /** Dateien hinzufuegen (Oeffnen-Dialog oder Ablegen); Fehler lassen die App nie im Zustand „beschäftigt“ */
   async function hinzufuegen(laden) {
     if (auswahlFertig) return; // erst die Auswahl beantworten
     if (state.beschaeftigt) return;
     state.beschaeftigt = true;
+    let meldung = null;
+    try {
+      meldung = await dateienAufnehmen(laden);
+    } catch (_) {
+      meldung = { text: 'Beim Lesen der Dateien ist ein unerwarteter Fehler aufgetreten.', fehler: true };
+    } finally {
+      state.beschaeftigt = false;
+    }
+    renderAlles();
+    if (meldung && meldung.text) status(meldung.text, meldung.fehler);
+  }
+
+  /** liest die Dateien ein; Rueckgabe: Meldung fuer die Statuszeile (oder null fuer den normalen Status) */
+  async function dateienAufnehmen(laden) {
     status('Dateien werden gelesen …');
     let gelesen;
     try {
-      gelesen = await laden();
+      gelesen = await laden({ bilderAusOrdnern: state.ansicht === 'unterschriften' });
     } catch (e) {
-      state.beschaeftigt = false;
-      status(e && e.message ? e.message : 'Die Dateien konnten nicht gelesen werden.', true);
-      return;
+      return { text: e && e.message ? e.message : 'Die Dateien konnten nicht gelesen werden.', fehler: true };
     }
-    if (!gelesen) { state.beschaeftigt = false; standardStatus(); return; }
-    const { eingaenge, fehler, berichte } = entpacken(gelesen.dateien || []);
-    fehler.push(...(gelesen.fehler || []));
+    if (!gelesen) return null;
+    const meldungen = [];
+    const fehler = [];
+    // Bilder: Unterschriften hinterlegen (vor den Nachweisen, damit diese sie gleich bekommen)
+    let neueBilder = 0;
+    if (gelesen.bilder && gelesen.bilder.length) {
+      status('Unterschriften werden aufbereitet …');
+      const r = await bilderAufnehmen(gelesen.bilder);
+      neueBilder = r.neu;
+      fehler.push(...r.fehler);
+      if (r.neu) {
+        meldungen.push(r.neu === 1 ? `Unterschrift ${r.namen[0]} hinterlegt.` : `${r.neu} Unterschriften hinterlegt.`);
+        alleNeuBerechnen();
+      }
+    }
+    const { eingaenge, fehler: entpackFehler, berichte } = entpacken(gelesen.dateien || []);
+    fehler.push(...entpackFehler, ...(gelesen.fehler || []));
     let erste = null;
     let neueZeitnachweise = 0;
     let neueNachweise = 0;
     for (let i = 0; i < eingaenge.length; i++) {
       const e = eingaenge[i];
       if (eingaenge.length > 3) status(`Wird gelesen … ${i + 1} von ${eingaenge.length}`);
-      const leeresErgebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [] };
+      const leeresErgebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [] };
       let datei;
       if (e.art === 'zeitnachweis') {
         let zn;
@@ -282,7 +337,7 @@ export function starte(p) {
       } else {
         let ergebnis;
         try {
-          ergebnis = verarbeite(e.bytes, state.standort);
+          ergebnis = verarbeite(e.bytes, state.standort, optionen());
         } catch (_) {
           ergebnis = { ...leeresErgebnis, fehler: 'Unerwarteter Fehler beim Lesen dieser Datei.' };
         }
@@ -295,16 +350,65 @@ export function starte(p) {
       else state.dateien.push(datei);
       if (i % 4 === 3) await pause();
     }
-    state.beschaeftigt = false;
     if (erste) state.auswahl = { id: erste.id, nachweis: 0 };
     // nur eine Art abgelegt: deren Reiter zeigen
     if (neueZeitnachweise && !neueNachweise) state.ansicht = 'stundenkonto';
     if (neueNachweise && !neueZeitnachweise) state.ansicht = 'nachweise';
-    renderAlles();
+    if (neueBilder && !neueNachweise && !neueZeitnachweise) state.ansicht = 'unterschriften';
     const auswertungen = berichte ? `${berichte === 1 ? 'Eine Auswertung' : `${berichte} Auswertungen`} von Indirekte Zeit ${berichte === 1 ? 'wurde' : 'wurden'} übersprungen.` : '';
-    if (fehler.length) status([...fehler, auswertungen].filter(Boolean).join(' '), true);
-    else if (!eingaenge.length) status(auswertungen || 'Keine PDF- oder Excel-Dateien gefunden.', !auswertungen);
-    else if (auswertungen) status(auswertungen);
+    if (fehler.length) return { text: [...meldungen, ...fehler, auswertungen].filter(Boolean).join(' '), fehler: true };
+    if (!eingaenge.length && !neueBilder) return { text: auswertungen || 'Keine PDF-, Excel- oder ZIP-Dateien gefunden.', fehler: !auswertungen };
+    if (meldungen.length || auswertungen) return { text: [...meldungen, auswertungen].filter(Boolean).join(' ') };
+    return null;
+  }
+
+  // ---------------------------------------------------------------- Unterschriften
+  async function unterschriftenSichern() {
+    if (!p.unterschriftenSpeichern) return true;
+    try {
+      await p.unterschriftenSpeichern(unterschriftenAlsText(state.unterschriften));
+      return true;
+    } catch (e) {
+      status(`Die Unterschriften konnten nicht gespeichert werden${e && e.message ? ` (${e.message})` : ''}.`, true);
+      return false;
+    }
+  }
+
+  /** Bilder als Unterschriften hinterlegen; gleicher Name ersetzt die alte Unterschrift */
+  async function bilderAufnehmen(bilder) {
+    const neu = [];
+    const fehler = [];
+    for (const b of bilder) {
+      const name = nameAusDatei(b.name);
+      if (namensTeile(name).length < 2) {
+        fehler.push(`${b.name}: Bitte Vor- und Nachnamen als Dateinamen verwenden, z. B. „Anisimova Viktoriya.png“.`);
+        continue;
+      }
+      try {
+        const u = await unterschriftAusBild(b.bytes, b.name);
+        neu.push({ ...u, name, datum: new Date().toISOString() });
+      } catch (e) {
+        fehler.push(`${b.name}: ${e && e.message ? e.message : 'Das Bild konnte nicht gelesen werden.'}`);
+      }
+    }
+    for (const u of neu) {
+      const k = namensSchluessel(u.name);
+      const i = state.unterschriften.findIndex((x) => namensSchluessel(x.name) === k);
+      if (i >= 0) state.unterschriften[i] = u;
+      else state.unterschriften.push(u);
+    }
+    state.unterschriften.sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    if (neu.length) await unterschriftenSichern();
+    return { neu: neu.length, namen: neu.map((u) => u.name), fehler };
+  }
+
+  async function unterschriftEntfernen(u) {
+    if (state.beschaeftigt) return;
+    state.unterschriften = state.unterschriften.filter((x) => x !== u);
+    const ok = await unterschriftenSichern();
+    alleNeuBerechnen();
+    renderAlles();
+    if (ok) status(`Unterschrift ${u.name} entfernt.`);
   }
 
   function standortSetzen(id) {
@@ -313,7 +417,7 @@ export function starte(p) {
     speicher.set('standort', id);
     for (const d of state.dateien) {
       if (istZeitnachweis(d)) d.zn = berechneZeitnachweis(d.zeitnachweis, id);
-      else d.ergebnis = verarbeite(d.bytes, id);
+      else d.ergebnis = verarbeite(d.bytes, id, optionen());
       d.gespeichert = null;
     }
     dokumente.clear();
@@ -465,8 +569,8 @@ export function starte(p) {
   function statusZeile(n, d) {
     if (!n) return { text: 'Nicht lesbar', fehler: true };
     if (n.status === 'fehler') return { text: 'Nicht eingetragen', fehler: true };
+    if (d.gespeichert && d.ergebnis.ausgabe) return { text: 'Gespeichert' };
     if (n.status === 'bereitsErgaenzt') return { text: 'Bereits ergänzt' };
-    if (d.gespeichert) return { text: 'Gespeichert' };
     return null;
   }
 
@@ -524,13 +628,18 @@ export function starte(p) {
   }
 
   // ---------------------------------------------------------------- Reiter
-  function renderReiter(gruppen) {
-    const sk = state.ansicht === 'stundenkonto';
-    $('tab-nachweise').setAttribute('aria-selected', String(!sk));
-    $('tab-stundenkonto').setAttribute('aria-selected', String(sk));
+  const REITER = ['nachweise', 'stundenkonto', 'unterschriften'];
+  function renderReiterKopf(gruppen) {
+    for (const a of REITER) $('tab-' + a).setAttribute('aria-selected', String(state.ansicht === a));
+    const leer = !state.dateien.length;
     const zahlNachweise = pdfDateien().reduce((s, d) => s + Math.max(1, d.ergebnis.nachweise.length), 0);
-    $('anz-nachweise').textContent = String(zahlNachweise);
-    $('anz-stundenkonto').textContent = String(gruppen.length);
+    $('anz-nachweise').textContent = leer ? '' : String(zahlNachweise);
+    $('anz-stundenkonto').textContent = leer ? '' : String(gruppen.length);
+    $('anz-unterschriften').textContent = state.unterschriften.length ? String(state.unterschriften.length) : '';
+  }
+
+  function renderReiter() {
+    const sk = state.ansicht === 'stundenkonto';
     $('liste-bereich').classList.toggle('stundenkonto', sk);
     const kopf = $('liste-kopf');
     kopf.replaceChildren();
@@ -652,20 +761,68 @@ export function starte(p) {
     if (n && n.formel && n.indirektText) kopf.append(el('p', 'leise', `Berechnung: ${n.formel}`));
     if (!n) kopf.append(el('p', 'fehler', d.ergebnis.fehler || 'Kein Leistungsnachweis erkannt.'));
     else if (n.status === 'fehler') kopf.append(el('p', 'fehler', `Nicht in die PDF eingetragen: ${n.fehlertext}`));
-    else if (n.status === 'bereitsErgaenzt') kopf.append(el('p', 'leise', 'Diese Datei ist bereits ergänzt – es gibt nichts zu speichern.'));
+    else if (n.status === 'bereitsErgaenzt') {
+      kopf.append(el('p', 'leise', d.ergebnis.ausgabe ? 'Die Stunden sind schon eingetragen.' : 'Diese Datei ist bereits ergänzt – es gibt nichts zu speichern.'));
+    }
+    const entfernt = d.ergebnis.entfernt || [];
+    if (entfernt.length) {
+      kopf.append(el('p', 'leise', entfernt.length === 1
+        ? 'Die Rechnungsseite wird weggelassen, gespeichert wird nur der Leistungsnachweis.'
+        : `${entfernt.length} Rechnungsseiten werden weggelassen, gespeichert werden nur die Leistungsnachweise.`));
+    }
+    if (n && n.unterschrift) kopf.append(el('p', 'leise', n.unterschrift.text));
     if (n) for (const h of n.hinweise) kopf.append(el('p', 'leise', h));
     if (d.ergebnis.fehler && n) kopf.append(el('p', 'fehler', d.ergebnis.fehler));
     if (typeof d.gespeichert === 'string') kopf.append(el('p', 'leise', 'Gespeichert: ' + d.gespeichert));
     renderVorschau(d, n);
   }
 
+  /** Ansicht „Unterschriften“: hinterlegte Bilder mit Namen */
+  function renderUnterschriften() {
+    const box = $('u-liste');
+    box.replaceChildren();
+    if (!state.unterschriften.length) {
+      box.append(el('div', 'u-leer', 'Noch keine Unterschriften hinterlegt. Bilder hierher ziehen oder „Unterschriften hinzufügen …“ wählen.'));
+      return;
+    }
+    // in wie vielen geladenen Nachweisen die Unterschrift eingesetzt wird
+    const eingesetzt = new Map();
+    for (const d of pdfDateien()) {
+      for (const n of d.ergebnis.nachweise) {
+        if (n.unterschrift && n.unterschrift.status === 'eingefuegt') eingesetzt.set(n.unterschrift.name, (eingesetzt.get(n.unterschrift.name) || 0) + 1);
+      }
+    }
+    for (const u of state.unterschriften) {
+      const z = el('div', 'u-zeile');
+      z.setAttribute('role', 'listitem');
+      const bild = el('div', 'u-bild');
+      const img = el('img');
+      img.alt = `Unterschrift ${u.name}`;
+      if (!u.url) { try { u.url = vorschauUrl(u); } catch (_) { u.url = ''; } }
+      if (u.url) img.src = u.url;
+      bild.append(img);
+      const text = el('div', 'u-text');
+      text.append(el('div', 'name', u.name));
+      const k = eingesetzt.get(u.name) || 0;
+      if (k) text.append(el('div', 'info', `in ${anzahl(k, 'geladenem Nachweis', 'geladenen Nachweisen')} eingesetzt`));
+      const weg = el('button', 'link', 'Entfernen');
+      weg.type = 'button';
+      weg.title = `Unterschrift ${u.name} entfernen`;
+      weg.addEventListener('click', () => unterschriftEntfernen(u));
+      z.append(bild, text, weg);
+      box.append(z);
+    }
+  }
+
   function renderAlles() {
     const leer = state.dateien.length === 0;
-    $('leer').hidden = !leer;
-    $('arbeit').hidden = leer;
-    $('reiter').hidden = leer;
+    const us = state.ansicht === 'unterschriften';
+    $('leer').hidden = !leer || us;
+    $('arbeit').hidden = leer || us;
+    $('unterschriften').hidden = !us;
+    $('reiter').hidden = false;
     $('btn-oeffnen').hidden = leer;
-    $('btn-leeren').hidden = leer;
+    $('btn-leeren').hidden = leer || us;
     $('btn-speichern').hidden = leer || state.ansicht !== 'nachweise';
     $('btn-pdf').hidden = true;
     renderStandort();
@@ -676,7 +833,11 @@ export function starte(p) {
         const erstePdf = pdfDateien()[0];
         state.auswahl = erstePdf ? { id: erstePdf.id, nachweis: 0 } : null;
       }
-      renderReiter(gruppen);
+    }
+    renderReiterKopf(gruppen);
+    if (us) renderUnterschriften();
+    else if (!leer) {
+      renderReiter();
       if (state.ansicht === 'stundenkonto') renderStundenkonto(gruppen);
       else {
         renderListe();
@@ -797,14 +958,15 @@ export function starte(p) {
     state.ansicht = a;
     renderAlles();
   };
-  $('tab-nachweise').addEventListener('click', () => ansichtSetzen('nachweise'));
-  $('tab-stundenkonto').addEventListener('click', () => ansichtSetzen('stundenkonto'));
+  for (const a of REITER) $('tab-' + a).addEventListener('click', () => ansichtSetzen(a));
   $('reiter').addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const a = state.ansicht === 'nachweise' ? 'stundenkonto' : 'nachweise';
+    const i = REITER.indexOf(state.ansicht);
+    const a = REITER[(i + (e.key === 'ArrowRight' ? 1 : REITER.length - 1)) % REITER.length];
     ansichtSetzen(a);
-    $(a === 'nachweise' ? 'tab-nachweise' : 'tab-stundenkonto').focus();
+    $('tab-' + a).focus();
   });
+  $('btn-unterschrift').addEventListener('click', () => hinzufuegen(() => p.bilderOeffnen()));
   $('btn-speichern').addEventListener('click', speichern);
   $('btn-pdf').addEventListener('click', berichteSpeichern);
   $('auswahl-liste').addEventListener('click', () => auswahlSchliessen('liste'));
@@ -840,7 +1002,11 @@ export function starte(p) {
     if (!mod || auswahlFertig) return;
     const k = e.key.toLowerCase();
     if (k === 'o') { e.preventDefault(); oeffnen(); }
-    if (k === 's') { e.preventDefault(); if (state.ansicht === 'nachweise') speichern(); else berichteSpeichern(); }
+    if (k === 's') {
+      e.preventDefault();
+      if (state.ansicht === 'nachweise') speichern();
+      else if (state.ansicht === 'stundenkonto') berichteSpeichern();
+    }
   });
 
   if (window.ResizeObserver) {
@@ -882,5 +1048,20 @@ export function starte(p) {
   }
 
   renderAlles();
+
+  // gespeicherte Unterschriften laden (danach geladene Nachweise neu berechnen)
+  (async () => {
+    if (!p.unterschriftenLaden) return;
+    let liste = [];
+    try { liste = unterschriftenAusText(await p.unterschriftenLaden()); } catch (_) { liste = []; }
+    if (!liste.length) return;
+    // waehrend des Ladens hinzugefuegte Unterschriften behalten
+    const schon = new Set(state.unterschriften.map((u) => namensSchluessel(u.name)));
+    state.unterschriften = [...state.unterschriften, ...liste.filter((u) => !schon.has(namensSchluessel(u.name)))]
+      .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    if (state.dateien.length) alleNeuBerechnen();
+    renderAlles();
+  })();
+
   return { hinzufuegen, state };
 }

@@ -11,6 +11,8 @@ import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, samml
 import { Tag } from '../src/engine/nachweis.js';
 import { istBericht } from '../src/engine/pdfneu.js';
 import { entpacken } from '../src/app/ui.js';
+import { namensSchluessel, unterschriftZu } from '../src/engine/namen.js';
+import { unterschriftenAlsText, unterschriftenAusText } from '../src/engine/unterschrift.js';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'faelle');
 const erwartet = JSON.parse(readFileSync(join(DIR, 'erwartet.json'), 'utf8'));
@@ -44,10 +46,14 @@ for (const standort of ['segeberg', 'pinneberg']) {
       if (soll.gesamt && n.gesamtText !== soll.gesamt) probleme.push(`gesamt ${n.gesamtText} statt ${soll.gesamt}`);
       if (n.status !== status) probleme.push(`Status ${n.status} statt ${status}`);
     });
+    const entfernt = e.entfernt || [];
+    if (JSON.stringify(r.entfernt) !== JSON.stringify(entfernt)) probleme.push(`Rechnungsseiten ${JSON.stringify(r.entfernt)} statt ${JSON.stringify(entfernt)}`);
     if (status === 'bereit') {
       if (!r.ausgabe) probleme.push('keine Ausgabe: ' + r.fehler);
       else {
-        for (let i = 0; i < data.length; i++) if (r.ausgabe[i] !== data[i]) { probleme.push('Original-Bytes verändert'); break; }
+        if (!entfernt.length) {
+          for (let i = 0; i < data.length; i++) if (r.ausgabe[i] !== data[i]) { probleme.push('Original-Bytes verändert'); break; }
+        } else probleme.push(...ohneRechnungPruefen(data, r.ausgabe, entfernt));
         try { new PDFFile(r.ausgabe); } catch (err) { probleme.push('Ausgabe nicht lesbar'); }
         // zweiter Durchlauf: nichts doppelt eintragen
         const r2 = verarbeite(r.ausgabe, standort);
@@ -60,6 +66,129 @@ for (const standort of ['segeberg', 'pinneberg']) {
     } else ok++;
   }
 }
+// Rechnungsseiten weg: Seitenzahl, kein Text der Rechnung mehr in der Datei, Nachweis-Seiten unverändert
+function ohneRechnungPruefen(original, ausgabe, entfernt) {
+  const probleme = [];
+  const alt = new PDFFile(original);
+  const neu = new PDFFile(ausgabe);
+  const altSeiten = seitenDaten(alt);
+  const neuSeiten = seitenDaten(neu);
+  if (neuSeiten.length !== altSeiten.length - entfernt.length) probleme.push(`${neuSeiten.length} Seiten statt ${altSeiten.length - entfernt.length}`);
+  const zeilen = (s) => s.lines.map((l) => l.runs.map((x) => x.text).join(' '));
+  const text = (s) => zeilen(s).join('\n');
+  const behalten = altSeiten.map((_, i) => i).filter((i) => !entfernt.includes(i + 1));
+  behalten.forEach((i, k) => {
+    // jede Zeile der alten Seite steht noch auf der neuen (dazu kommen nur die eingefuegten Zeilen)
+    const neu = neuSeiten[k] ? new Set(zeilen(neuSeiten[k])) : new Set();
+    if (zeilen(altSeiten[i]).some((z) => !neu.has(z))) probleme.push(`Seite ${i + 1} verändert`);
+  });
+  // auch in den Rohdaten der Datei darf nichts von der Rechnung stehen
+  const roh = [];
+  for (const [num] of neu.allEntries()) {
+    const o = neu.object(new PRef(num, 0));
+    if (o instanceof PStream) { try { roh.push(new TextDecoder('latin1').decode(neu.decode(o))); } catch (_) { /* Bild */ } }
+  }
+  const alles = neuSeiten.map(text).join('\n');
+  for (const wort of ['Rechnung', 'Bezeichnung', 'Musterstadt']) {
+    if (alles.includes(wort)) probleme.push(`„${wort}“ steht noch in der PDF`);
+  }
+  if (!roh.length) probleme.push('keine Inhalte in der neuen Datei');
+  return probleme;
+}
+
+/** Test-Unterschrift: geschwungene Linie mit weichen Kanten */
+function testUnterschrift(name, breite = 420, hoehe = 140, farbe = [20, 40, 120]) {
+  const alpha = new Uint8Array(breite * hoehe);
+  for (let t = 0; t <= 1; t += 0.0005) {
+    const cx = 10 + t * (breite - 20);
+    const cy = hoehe / 2 + Math.sin(t * 14) * hoehe * 0.3 * (1 - t * 0.5);
+    for (let y = Math.floor(cy - 4); y <= cy + 4; y++) {
+      for (let x = Math.floor(cx - 4); x <= cx + 4; x++) {
+        if (x < 0 || y < 0 || x >= breite || y >= hoehe) continue;
+        const a = Math.max(0, Math.min(1, 3.5 - Math.hypot(x - cx, y - cy)));
+        alpha[y * breite + x] = Math.max(alpha[y * breite + x], Math.round(a * 255));
+      }
+    }
+  }
+  return { name, breite, hoehe, farbe, alpha };
+}
+
+// Unterschriften: Zuordnung über den Namen, Einsetzen ins Feld, nichts doppelt
+{
+  const unterschriften = [testUnterschrift('Max Schulbegleiter'), testUnterschrift('Jemand Anderes')];
+  for (const standort of ['segeberg', 'pinneberg']) {
+    for (const [datei, e] of Object.entries(erwartet)) {
+      if (!e.unterschriften) continue;
+      const probleme = [];
+      const data = new Uint8Array(readFileSync(join(DIR, datei)));
+      const r = verarbeite(data, standort, { unterschriften });
+      const ist = r.nachweise.map((n) => (n.unterschrift ? n.unterschrift.status : null));
+      if (JSON.stringify(ist) !== JSON.stringify(e.unterschriften)) probleme.push(`Unterschriften ${JSON.stringify(ist)} statt ${JSON.stringify(e.unterschriften)}`);
+      if (!r.ausgabe) probleme.push('keine Ausgabe: ' + r.fehler);
+      else {
+        const neu = new PDFFile(r.ausgabe);
+        const seiten = seitenDaten(neu);
+        // eingesetzte Unterschrift: Bild mit weicher Maske, über der Linie, nicht breiter als die Linie
+        let bilder = 0;
+        for (const [num] of neu.allEntries()) {
+          const o = neu.object(new PRef(num, 0));
+          if (o instanceof PStream && o.dict.get('SMask')) bilder++;
+        }
+        const soll = e.unterschriften.filter((x) => x === 'eingefuegt').length ? 1 : 0;
+        if (bilder !== soll) probleme.push(`${bilder} Unterschrift-Bilder statt ${soll}`);
+        for (const n of r.nachweise) {
+          if (!n.unterschrift || n.unterschrift.status !== 'eingefuegt') continue;
+          const s = seiten[n.seite];
+          const zeile = s.lines.find((l) => l.runs.some((x) => x.text.startsWith('die Richtigkeit')));
+          const label = zeile && zeile.runs.find((x) => x.text.startsWith('die Richtigkeit'));
+          const linie = s.grafik.find((g) => g.art === 'flaeche' && g.y2 - g.y1 < 1 && g.x2 - g.x1 > 100);
+          const bild = linie && s.grafik.find((g) => g.art === 'bild' && g.y1 >= linie.y2 - 0.5 && g.y1 < linie.y2 + 40 && g.x1 >= linie.x1 - 1);
+          if (!label || !linie || !bild) { probleme.push('Unterschrift, Linie oder Beschriftung nicht gefunden'); continue; }
+          if (bild.y1 < linie.y2 || bild.y1 - linie.y2 > 3) probleme.push(`Unterschrift nicht direkt über der Linie (${(bild.y1 - linie.y2).toFixed(2)} pt)`);
+          if (bild.x1 < linie.x1 - 0.1 || bild.x2 > linie.x2 + 0.1) probleme.push('Unterschrift breiter als die Linie');
+          if (bild.y2 - bild.y1 > 28.01 || bild.y2 - bild.y1 < 14) probleme.push(`Höhe ${(bild.y2 - bild.y1).toFixed(1)} pt`);
+          // die eingefuegten Zeilen laufen nicht durch den Platz der Unterschrift
+          const quer = s.grafik.filter((g) => g.art === 'linie' && Math.abs(g.y1 - g.y2) < 0.1 && Math.max(g.x1, g.x2) > linie.x1 && g.y1 > linie.y2 && g.y1 < bild.y2 + 2);
+          if (quer.length) probleme.push('Tabellenlinie im Bereich der Unterschrift');
+        }
+        const r2 = verarbeite(r.ausgabe, standort, { unterschriften });
+        if (r2.ausgabe) probleme.push('zweiter Durchlauf: wieder eine Ausgabe');
+        if (r2.nachweise.some((n) => n.unterschrift && n.unterschrift.status === 'eingefuegt')) probleme.push('zweiter Durchlauf: Unterschrift doppelt');
+      }
+      if (probleme.length) { fehler++; console.log(`FEHLER Unterschrift ${standort.padEnd(9)} ${datei}: ${probleme.join('; ')}`); } else ok++;
+    }
+  }
+  // ohne hinterlegte Unterschriften keine Meldungen dazu
+  {
+    const r = verarbeite(new Uint8Array(readFileSync(join(DIR, '23_bericht_rechnung.pdf'))), 'segeberg');
+    if (r.nachweise.some((n) => n.unterschrift)) { fehler++; console.log('FEHLER: Unterschrift-Meldung ohne hinterlegte Unterschriften'); } else ok++;
+  }
+  // Namen vergleichen: Reihenfolge, Umlaute, Sonderbuchstaben, Fuellwoerter; nur eindeutige Treffer
+  const u = (name) => ({ name });
+  const faelle = [
+    ['Anisimova, Viktoriya', [u('Viktoriya Anisimova')], 'Viktoriya Anisimova'],
+    ['Anisimova, Viktoriya', [u('Anisimova_Viktoriya_Unterschrift.png')], 'Anisimova_Viktoriya_Unterschrift.png'],
+    ['Müller, Jürgen', [u('Juergen Mueller')], 'Juergen Mueller'],
+    ['Nowak, Łucja', [u('Lucja Nowak')], 'Lucja Nowak'],
+    ['Müller, Anna', [u('Müller')], null],
+    ['Müller, Anna', [u('Anna Meier')], null],
+    ['Müller, Anna Maria', [u('Anna Müller')], 'Anna Müller'],
+    ['Müller, Anna Maria', [u('Anna Müller'), u('Maria Müller')], null],
+    ['Müller, Anna', [u('Anna Müller'), u('Anna Maria Müller')], 'Anna Müller'],
+  ];
+  for (const [fk, liste, soll] of faelle) {
+    const t = unterschriftZu(fk, liste);
+    if ((t ? t.name : null) !== soll) { fehler++; console.log(`FEHLER Zuordnung ${fk}: ${t ? t.name : 'keine'} statt ${soll || 'keine'}`); } else ok++;
+  }
+  if (namensSchluessel('Dr. Anna-Lena Müller') !== namensSchluessel('Müller, Anna Lena')) { fehler++; console.log('FEHLER: Namensschlüssel mit Bindestrich/Titel'); } else ok++;
+  // Speichern und Laden
+  const text = unterschriftenAlsText(unterschriften);
+  const zurueck = unterschriftenAusText(text);
+  const gleich = zurueck.length === 2 && zurueck.every((x, i) => x.name === unterschriften[i].name && x.breite === unterschriften[i].breite
+    && x.alpha.length === unterschriften[i].alpha.length && x.alpha.every((a, k) => a === unterschriften[i].alpha[k]));
+  if (!gleich || unterschriftenAusText('kaputt').length || unterschriftenAusText('').length) { fehler++; console.log('FEHLER: Unterschriften speichern/laden'); } else ok++;
+}
+
 // Auswertung als PDF: lesbar, alle Angaben als Text enthalten, Schriften eingebettet und gueltig
 const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;

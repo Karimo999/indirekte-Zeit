@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use tauri::Manager;
 
 /// Wie tief Ordner beim Ablegen durchsucht werden
 const MAX_TIEFE: usize = 8;
@@ -25,19 +26,22 @@ fn kleingeschrieben_name(p: &Path) -> Option<String> {
 }
 
 /// PDF, Excel oder ZIP, aber keine bereits ergaenzte Datei, keine versteckten Dateien (z. B. „._“ vom Mac)
-/// und keine Sperrdateien von Excel („~$…“)
-fn ist_kandidat(p: &Path) -> bool {
+/// und keine Sperrdateien von Excel („~$…“). Bilder (Unterschriften) nur, wenn `bilder` gesetzt ist.
+fn ist_kandidat(p: &Path, bilder: bool) -> bool {
     match kleingeschrieben_name(p) {
         Some(n) => {
             !n.starts_with('.')
                 && !n.starts_with("~$")
-                && ((n.ends_with(".pdf") && !n.ends_with("_ergaenzt.pdf")) || n.ends_with(".zip") || n.ends_with(".xlsx"))
+                && ((n.ends_with(".pdf") && !n.ends_with("_ergaenzt.pdf"))
+                    || n.ends_with(".zip")
+                    || n.ends_with(".xlsx")
+                    || (bilder && (n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg"))))
         }
         None => false,
     }
 }
 
-fn sammeln(p: &Path, tiefe: usize, out: &mut Vec<PathBuf>) {
+fn sammeln(p: &Path, tiefe: usize, bilder: bool, out: &mut Vec<PathBuf>) {
     if p.is_dir() {
         if tiefe >= MAX_TIEFE {
             return;
@@ -48,21 +52,23 @@ fn sammeln(p: &Path, tiefe: usize, out: &mut Vec<PathBuf>) {
         };
         eintraege.sort();
         for e in eintraege {
-            sammeln(&e, tiefe + 1, out);
+            sammeln(&e, tiefe + 1, bilder, out);
         }
-    } else if ist_kandidat(p) {
+    } else if ist_kandidat(p, bilder) {
         out.push(p.to_path_buf());
     }
 }
 
-/// Ersetzt Ordner durch die darin enthaltenen PDF- und ZIP-Dateien. Einzelne Dateien bleiben, wie sie sind.
+/// Ersetzt Ordner durch die darin enthaltenen PDF-, Excel- und ZIP-Dateien (mit `bilder` auch PNG/JPG fuer
+/// Unterschriften). Einzelne Dateien bleiben, wie sie sind.
 #[tauri::command]
-fn dateien_sammeln(pfade: Vec<String>) -> Vec<String> {
+fn dateien_sammeln(pfade: Vec<String>, bilder: Option<bool>) -> Vec<String> {
+    let bilder = bilder.unwrap_or(false);
     let mut out: Vec<PathBuf> = Vec::new();
     for p in pfade {
         let pfad = PathBuf::from(p);
         if pfad.is_dir() {
-            sammeln(&pfad, 0, &mut out);
+            sammeln(&pfad, 0, bilder, &mut out);
         } else {
             out.push(pfad);
         }
@@ -178,6 +184,32 @@ fn atomar_schreiben(ziel: &Path, daten: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Datei mit den hinterlegten Unterschriften im Datenordner der App (bleibt bei Updates erhalten)
+fn unterschriften_pfad(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let ordner = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(ordner.join("unterschriften.json"))
+}
+
+/// Liest die Unterschriften (JSON); leer, solange noch keine hinterlegt sind
+#[tauri::command]
+fn unterschriften_laden(app: tauri::AppHandle) -> Result<String, String> {
+    lies_oder_leer(&unterschriften_pfad(&app)?)
+}
+
+fn lies_oder_leer(pfad: &Path) -> Result<String, String> {
+    match fs::read_to_string(pfad) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(fehlertext(&e)),
+    }
+}
+
+/// Speichert die Unterschriften (JSON) im Datenordner der App
+#[tauri::command]
+fn unterschriften_speichern(app: tauri::AppHandle, inhalt: String) -> Result<(), String> {
+    atomar_schreiben(&unterschriften_pfad(&app)?, inhalt.as_bytes())
+}
+
 /// Zeigt die Datei im Finder bzw. Explorer
 #[tauri::command]
 fn im_ordner_zeigen(pfad: String) -> Result<(), String> {
@@ -195,7 +227,9 @@ fn main() {
             schreiben,
             schreiben_als,
             vorhandene_dateien,
-            im_ordner_zeigen
+            im_ordner_zeigen,
+            unterschriften_laden,
+            unterschriften_speichern
         ])
         .run(tauri::generate_context!())
         .expect("Indirekte Zeit konnte nicht gestartet werden");
@@ -244,13 +278,29 @@ mod tests {
     }
 
     #[test]
+    fn unterschriften_datei_lesen_und_schreiben() {
+        let dir = std::env::temp_dir().join(format!("iz-unterschriften-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pfad = dir.join("unterordner").join("unterschriften.json");
+        assert_eq!(lies_oder_leer(&pfad).unwrap(), "");
+        atomar_schreiben(&pfad, br#"{"version":1,"unterschriften":[]}"#).unwrap();
+        assert_eq!(lies_oder_leer(&pfad).unwrap(), r#"{"version":1,"unterschriften":[]}"#);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn kandidaten() {
-        assert!(ist_kandidat(Path::new("/a/B.PDF")));
-        assert!(ist_kandidat(Path::new("/a/export.zip")));
-        assert!(!ist_kandidat(Path::new("/a/b_ergaenzt.pdf")));
-        assert!(!ist_kandidat(Path::new("/a/._b.pdf")));
-        assert!(!ist_kandidat(Path::new("/a/b.docx")));
-        assert!(ist_kandidat(Path::new("/a/Zeitnachweis_Mai.xlsx")));
-        assert!(!ist_kandidat(Path::new("/a/~$Zeitnachweis_Mai.xlsx")));
+        assert!(ist_kandidat(Path::new("/a/B.PDF"), false));
+        assert!(ist_kandidat(Path::new("/a/export.zip"), false));
+        assert!(!ist_kandidat(Path::new("/a/b_ergaenzt.pdf"), false));
+        assert!(!ist_kandidat(Path::new("/a/._b.pdf"), false));
+        assert!(!ist_kandidat(Path::new("/a/b.docx"), false));
+        assert!(ist_kandidat(Path::new("/a/Zeitnachweis_Mai.xlsx"), false));
+        assert!(!ist_kandidat(Path::new("/a/~$Zeitnachweis_Mai.xlsx"), false));
+        // Bilder (Unterschriften) nur auf Wunsch
+        assert!(!ist_kandidat(Path::new("/a/Anisimova Viktoriya.png"), false));
+        assert!(ist_kandidat(Path::new("/a/Anisimova Viktoriya.png"), true));
+        assert!(ist_kandidat(Path::new("/a/Max.JPG"), true));
+        assert!(!ist_kandidat(Path::new("/a/._Max.jpg"), true));
     }
 }

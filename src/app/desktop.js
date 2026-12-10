@@ -1,5 +1,6 @@
 // Desktop-App (Tauri, Mac und Windows): Dateien lesen/schreiben ueber Rust-Befehle, Updates ueber GitHub Releases.
 import { starte } from './ui.js';
+import { istBild } from './bild.js';
 
 const T = window.__TAURI__;
 const invoke = T.core.invoke;
@@ -14,32 +15,38 @@ function alsBytes(r) {
   throw new Error('Unerwartete Antwort beim Lesen');
 }
 
-/** Pfade (Dateien oder Ordner) einlesen */
-async function lesen(pfade) {
+/**
+ * Pfade (Dateien oder Ordner) einlesen; Bilder (PNG/JPG) sind Unterschriften.
+ * opt.bilderAusOrdnern: auch Bilder aus abgelegten Ordnern nehmen (nur im Reiter „Unterschriften“)
+ */
+async function lesen(pfade, opt = {}) {
   if (!pfade || !pfade.length) return null;
   const dateien = [];
+  const bilder = [];
   const fehler = [];
   let liste;
   try {
-    liste = await invoke('dateien_sammeln', { pfade });
+    liste = await invoke('dateien_sammeln', { pfade, bilder: !!opt.bilderAusOrdnern });
   } catch (e) {
     return { dateien: [], fehler: [String(e)] };
   }
   for (const pfad of liste) {
     const name = dateiname(pfad);
-    if (!/\.(pdf|zip|xlsx)$/i.test(name)) {
-      fehler.push(`${name} ist keine PDF-, Excel- oder ZIP-Datei.`);
+    const bild = istBild(name);
+    if (!bild && !/\.(pdf|zip|xlsx)$/i.test(name)) {
+      fehler.push(`${name} ist keine PDF-, Excel-, ZIP- oder Bilddatei.`);
       continue;
     }
     try {
       const bytes = alsBytes(await invoke('datei_lesen', { pfad }));
-      dateien.push({ name, bytes, quelle: { pfad }, schluessel: pfad });
+      if (bild) bilder.push({ name, bytes });
+      else dateien.push({ name, bytes, quelle: { pfad }, schluessel: pfad });
     } catch (e) {
       fehler.push(`${name} konnte nicht gelesen werden.`);
     }
   }
   if (!liste.length && !fehler.length) fehler.push('Keine PDF-, Excel- oder ZIP-Dateien gefunden.');
-  return { dateien, fehler };
+  return { dateien, bilder, fehler };
 }
 
 const ordnerVon = (pfad) => {
@@ -140,12 +147,23 @@ async function main() {
       if (!auswahl) return null;
       return lesen(Array.isArray(auswahl) ? auswahl : [auswahl]);
     },
+    async bilderOeffnen() {
+      const auswahl = await dialog.open({
+        multiple: true,
+        title: 'Unterschriften hinzufügen',
+        filters: [{ name: 'Bilder (PNG, JPG)', extensions: ['png', 'PNG', 'jpg', 'JPG', 'jpeg', 'JPEG'] }],
+      });
+      if (!auswahl) return null;
+      return lesen(Array.isArray(auswahl) ? auswahl : [auswahl]);
+    },
+    unterschriftenLaden: () => invoke('unterschriften_laden'),
+    unterschriftenSpeichern: (inhalt) => invoke('unterschriften_speichern', { inhalt }),
     ziehenEinrichten(cb) {
       T.webview.getCurrentWebview().onDragDropEvent((event) => {
         const typ = event.payload.type;
         if (typ === 'enter' || typ === 'over') cb.hinein();
         else if (typ === 'leave') cb.hinaus();
-        else if (typ === 'drop') cb.ablegen(() => lesen(event.payload.paths));
+        else if (typ === 'drop') cb.ablegen((opt) => lesen(event.payload.paths, opt));
       });
       // Browser-Verhalten (Datei im Fenster oeffnen) unterbinden
       window.addEventListener('dragover', (e) => e.preventDefault());

@@ -90,7 +90,7 @@ export class NeuePdf {
 }
 
 /** 16 Bytes Pruefwert (FNV-1a, vier Durchlaeufe mit verschiedenen Startwerten) */
-function kennung(bytes) {
+export function kennung(bytes) {
   const out = new Uint8Array(16);
   for (let k = 0; k < 4; k++) {
     let h = (0x811c9dc5 ^ (k * 0x9e3779b1)) >>> 0;

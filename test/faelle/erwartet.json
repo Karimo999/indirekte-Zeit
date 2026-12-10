@@ -395,6 +395,82 @@
    }
   ]
  },
+ "23_bericht_rechnung.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 7,
+    "direkt": "30,83",
+    "indirekt": "1,40",
+    "gesamt": "32,23",
+    "fachkraft": "Schulbegleiter, Max",
+    "pinneberg": {
+     "indirekt": "6,17",
+     "gesamt": "37,00"
+    }
+   }
+  ],
+  "entfernt": [
+   1
+  ],
+  "unterschriften": [
+   "eingefuegt"
+  ]
+ },
+ "24_bericht_sammel.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 19,
+    "direkt": "117,83",
+    "indirekt": "3,80",
+    "gesamt": "121,63",
+    "fachkraft": "Schulbegleiter, Max",
+    "pinneberg": {
+     "indirekt": "13,02",
+     "gesamt": "130,85"
+    }
+   },
+   {
+    "tage": 7,
+    "direkt": "23,33",
+    "indirekt": "1,40",
+    "gesamt": "24,73",
+    "fachkraft": "Fachkraft, Ole",
+    "pinneberg": {
+     "indirekt": "4,67",
+     "gesamt": "28,00"
+    }
+   }
+  ],
+  "entfernt": [
+   1,
+   3
+  ],
+  "unterschriften": [
+   "eingefuegt",
+   "fehlt"
+  ]
+ },
+ "25_unterschrift_vorhanden.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 7,
+    "direkt": "30,83",
+    "indirekt": "1,40",
+    "gesamt": "32,23",
+    "fachkraft": "Schulbegleiter, Max",
+    "pinneberg": {
+     "indirekt": "6,17",
+     "gesamt": "37,00"
+    }
+   }
+  ],
+  "unterschriften": [
+   "vorhanden"
+  ]
+ },
  "kilanka_aktuell_ohne_felder.pdf": {
   "variant": "alt",
   "nachweise": [

@@ -7,6 +7,12 @@
 
 #let doc = json(sys.inputs.at("data", default: "data.json"))
 #let mit_unterschrift = doc.at("unterschrift", default: true)
+// ohne Bild: leerer Platz wie im heutigen Kilanka-Export, wenn die Fachkraft nicht in der App unterschrieben hat
+#let mit_bild = doc.at("unterschrift_bild", default: true)
+// Kilanka zeichnet die Linie als schmale Flaeche
+#let linie_flaeche = doc.at("linie", default: "strich") == "flaeche"
+// Kilanka-„Bericht“: Rechnung (Entwurf) vor jedem Nachweis
+#let mit_rechnung = doc.at("rechnung", default: false)
 
 #let grau = rgb("#d3d3d3")
 #let gruen = rgb("#eaf3e6")
@@ -108,9 +114,9 @@
   #if mit_unterschrift [#align(right)[
     #box(width: 113.4pt)[
       #align(center)[
-        #image("sig.png", width: 49.6pt)
+        #if mit_bild { image("sig.png", width: 49.6pt) } else { box(width: 49.6pt, height: 27.97pt) }
         #v(-6pt)
-        #line(length: 113.4pt, stroke: 0.5pt)
+        #if linie_flaeche { rect(width: 113.4pt, height: 0.5pt, fill: black, stroke: none) } else { line(length: 113.4pt, stroke: 0.5pt) }
         #v(-4pt)
         #lt[die Richtigkeit bestätigt: \ Fachkraft:]
       ]
@@ -118,7 +124,59 @@
   ]]
 ]
 
+// Rechnung (Entwurf) wie im Kilanka-„Bericht“, mit erfundenem Kostentraeger
+#let rechnung(n) = [
+  #grid(
+    columns: (1fr, auto),
+    align: (left + top, right + top),
+    [],
+    image("logo.jpg", width: 79.7pt),
+  )
+  #v(24pt)
+  #grid(
+    columns: (1fr, 160pt),
+    column-gutter: 20pt,
+    [
+      #text(size: 5.5pt)[SynoFacio UG - Heinrich-Hertz-Str. 18-32a - 25336 Elmshorn] \
+      Kreis Musterstadt \
+      Fachdienst Jugend \
+      Musterweg 1 \
+      12345 Musterstadt
+    ],
+    [
+      #sb[Rechnungsnummer] \
+      #lt[ENTWURF] \
+      #sb[Rechnungsdatum] \
+      #lt[01.11.2026] \
+      #sb[Leistungszeitraum] \
+      #lt[#n.zeitraum]
+    ],
+  )
+  #v(36pt)
+  #text(size: 12pt)[Rechnung ENTWURF]
+  #v(4pt)
+  #lt[Für #n.rechnung_name erlauben wir uns für den Zeitraum #n.zeitraum folgende Positionen zu berechnen:]
+  #v(4pt)
+  #table(
+    columns: (auto, 1fr, auto, auto, auto),
+    stroke: 0.5pt,
+    inset: 4pt,
+    table.header(
+      table.cell(fill: grau, sb[Pos.]), table.cell(fill: grau, sb[Bezeichnung]), table.cell(fill: grau, sb[Menge]),
+      table.cell(fill: grau, sb[Einzel]), table.cell(fill: grau, sb[Gesamt]),
+    ),
+    lt[1], lt[Leistungen zur Teilhabe an Bildung gem. § 35a SGB VIII.], lt[#n.direkt], lt[44,25 €], lt[#n.betrag €],
+  )
+  #align(right)[#sb[Gesamt] #h(12pt) #sb[#n.betrag €]]
+  #v(10pt)
+  #lt[Bitte überweisen Sie den Rechnungsbetrag unter Angabe der Rechnungsnummer auf das unten genannte Konto.]
+]
+
 #for (i, n) in doc.nachweise.enumerate() {
   if i > 0 { pagebreak() }
+  if mit_rechnung {
+    rechnung(n)
+    pagebreak()
+  }
   nachweis(n)
 }

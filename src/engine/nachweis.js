@@ -3,9 +3,13 @@
 import {
   PDFError, PDict, PName, PRef, PStream, PString, ByteWriter, writeObject, formatNumber, toHex, ascii, intOf,
 } from './core.js';
+import { zlibSync } from 'fflate';
 import { PDFFile } from './file.js';
 import { TextExtractor, layoutLines, FontInfo, standardWidths } from './text.js';
 import { bundledFont } from './fonts.js';
+import { istRechnungsSeite, nurSeiten } from './seiten.js';
+import { unterschriftsFeld, unterschriftsBereich, hatUnterschrift, unterschriftPlatz } from './unterschrift.js';
+import { unterschriftZu } from './namen.js';
 
 // ---------------------------------------------------------------- Zahlen
 
@@ -539,13 +543,41 @@ function embedBundled(f, upd) {
   ]));
 }
 
-export function stamp(items, file, linien = []) {
+/**
+ * Bild mit Transparenz (Unterschrift): Farbe einheitlich, Deckkraft je Pixel als weiche Maske (SMask).
+ * @param {{breite:number, hoehe:number, farbe:number[], alpha:Uint8Array}} bild
+ */
+function bildObjekt(bild, upd) {
+  const { breite, hoehe } = bild;
+  const maske = upd.add(new PStream(new PDict([
+    ['Type', new PName('XObject')], ['Subtype', new PName('Image')], ['Width', breite], ['Height', hoehe],
+    ['ColorSpace', new PName('DeviceGray')], ['BitsPerComponent', 8], ['Filter', new PName('FlateDecode')],
+  ]), zlibSync(bild.alpha, { level: 9 })));
+  const farbe = new Uint8Array(breite * hoehe * 3);
+  const [r, g, b] = bild.farbe || [0, 0, 0];
+  for (let i = 0; i < farbe.length; i += 3) { farbe[i] = r; farbe[i + 1] = g; farbe[i + 2] = b; }
+  return upd.add(new PStream(new PDict([
+    ['Type', new PName('XObject')], ['Subtype', new PName('Image')], ['Width', breite], ['Height', hoehe],
+    ['ColorSpace', new PName('DeviceRGB')], ['BitsPerComponent', 8], ['Interpolate', true], ['SMask', maske],
+    ['Filter', new PName('FlateDecode')],
+  ]), zlibSync(farbe, { level: 9 })));
+}
+
+/**
+ * Traegt Texte, Linien und Bilder (Unterschriften) per inkrementellem Update ein.
+ * @param {object[]} items Texte
+ * @param {PDFFile} file
+ * @param {object[]} [linien] Tabellenlinien
+ * @param {{seite:number, x:number, y:number, breite:number, hoehe:number, bild:object}[]} [bilder]
+ */
+export function stamp(items, file, linien = [], bilder = []) {
   if (file.isEncrypted) throw new PDFError('encrypted', 'Die PDF ist verschlüsselt bzw. geschützt');
   const pages = file.pageRefs();
   const upd = new IncrementalUpdate(file);
   const placed = [];
   const bundledRefs = new Map();
   const helvRefs = new Map();
+  const bildRefs = new Map();
   const fontInfos = new Map();
   const fontInfo = (fr) => {
     if (fontInfos.has(fr.num)) return fontInfos.get(fr.num);
@@ -556,7 +588,8 @@ export function stamp(items, file, linien = []) {
   };
   const f = formatNumber;
 
-  const seiten = [...new Set([...items.map((i) => i.seite), ...linien.map((l) => l.seite)])].sort((a, b) => a - b);
+  const seiten = [...new Set([...items.map((i) => i.seite), ...linien.map((l) => l.seite), ...bilder.map((b) => b.seite)])]
+    .sort((a, b) => a - b);
   for (const seite of seiten) {
     if (seite < 0 || seite >= pages.length) throw new PDFError('notFound', 'Seite ' + (seite + 1));
     const pageRef = pages[seite];
@@ -565,7 +598,9 @@ export function stamp(items, file, linien = []) {
     const newPage = pageDict.clone();
     const resources = file.pageResources(pageDict).clone();
     const fonts = (file.dictionary(resources.get('Font')) || new PDict()).clone();
+    const xobjekte = (file.dictionary(resources.get('XObject')) || new PDict()).clone();
     let resourcesChanged = false;
+    let xobjekteChanged = false;
     const nameFor = (ref, prefix) => {
       for (const [k, v] of fonts.entries()) if (v instanceof PRef && v.num === ref.num) return k;
       let i = 1;
@@ -573,6 +608,14 @@ export function stamp(items, file, linien = []) {
       fonts.set(prefix + i, ref);
       resourcesChanged = true;
       return prefix + i;
+    };
+    const bildName = (ref) => {
+      for (const [k, v] of xobjekte.entries()) if (v instanceof PRef && v.num === ref.num) return k;
+      let i = 1;
+      while (xobjekte.has('KZU' + i)) i++;
+      xobjekte.set('KZU' + i, ref);
+      xobjekteChanged = true;
+      return 'KZU' + i;
     };
 
     let ops = '\nQ\nq\n';
@@ -582,6 +625,12 @@ export function stamp(items, file, linien = []) {
       ops += 'q\n0 G\n0 J\n0 j\n[] 0 d\n';
       for (const l of seitenLinien) ops += `${f(l.lw)} w\n${f(l.x1)} ${f(l.y1)} m\n${f(l.x2)} ${f(l.y2)} l\nS\n`;
       ops += 'Q\n';
+    }
+    // Unterschriften
+    for (const b of bilder.filter((x) => x.seite === seite)) {
+      let ref = bildRefs.get(b.bild);
+      if (!ref) { ref = bildObjekt(b.bild, upd); bildRefs.set(b.bild, ref); }
+      ops += `q\n${f(b.breite)} 0 0 ${f(b.hoehe)} ${f(b.x)} ${f(b.y)} cm\n/${bildName(ref)} Do\nQ\n`;
     }
     for (const item of items.filter((x) => x.seite === seite)) {
       let choice = null;
@@ -646,10 +695,9 @@ export function stamp(items, file, linien = []) {
     }
     contents.push(suffix);
     newPage.set('Contents', contents);
-    if (resourcesChanged) {
-      resources.set('Font', fonts);
-      newPage.set('Resources', resources);
-    }
+    if (resourcesChanged) resources.set('Font', fonts);
+    if (xobjekteChanged) resources.set('XObject', xobjekte);
+    if (resourcesChanged || xobjekteChanged) newPage.set('Resources', resources);
     upd.replace(pageRef, newPage);
   }
   return { data: upd.build(), placed };
@@ -705,9 +753,13 @@ const zusammenfassen = (werte, tol) => {
   return out;
 };
 
-/** Ist der Bereich (ohne Raender) frei von Text, Linien, Flaechen und Bildern? */
-function bereichFrei(seite, x1, x2, y1, y2) {
+/**
+ * Ist der Bereich (ohne Raender) frei von Text, Linien, Flaechen und Bildern?
+ * @param {{x1:number, x2:number, y1:number, y2:number}[]} [reserviert] Bereiche, die frei bleiben sollen (Unterschrift)
+ */
+function bereichFrei(seite, x1, x2, y1, y2, reserviert = []) {
   const ueberlappt = (a1, a2, b1, b2, c1, c2, d1, d2) => a1 < b2 && a2 > b1 && c1 < d2 && c2 > d1;
+  for (const r of reserviert) if (ueberlappt(r.x1, r.x2, x1, x2, r.y1, r.y2, y1, y2)) return false;
   for (const g of seite.glyphs) {
     if (!g.text || !g.text.trim()) continue;
     if (ueberlappt(Math.min(g.x, g.x2), Math.max(g.x, g.x2), x1, x2, g.y - 0.22 * g.size, g.y + 0.78 * g.size, y1, y2)) return false;
@@ -728,8 +780,9 @@ function bereichFrei(seite, x1, x2, y1, y2) {
 /**
  * Plant zwei neue Tabellenzeilen unter der Summenzeile – im Stil der vorhandenen Zeile.
  * Volle Tabellenbreite, wenn darunter Platz ist, sonst nur bis zur Stundenspalte.
+ * `reserviert`: Bereiche dieser Seite, die frei bleiben (Platz fuer die Unterschrift)
  */
-function einfuegePlan(n, seite, werte) {
+function einfuegePlan(n, seite, werte, reserviert = []) {
   const d = n.direkt;
   if (!d || !d.wert) return { fehler: 'Die Zeile „Summe“ mit den direkten Stunden wurde nicht gefunden.' };
   const L = d.label, V = d.wert;
@@ -766,8 +819,8 @@ function einfuegePlan(n, seite, werte) {
   if (unterkante - lw < seite.mediaBox[1] + 12) return { fehler: 'Unter der Tabelle ist kein Platz für die zwei Zeilen – bitte von Hand eintragen.' };
   const y1 = unterkante + 0.3, y2 = bottom - 0.8;
   let xEnde = null;
-  if (bereichFrei(seite, xLinks + lw, xRechts - lw, y1, y2)) xEnde = xRechts;
-  else if (bereichFrei(seite, xLinks + lw, xWertR - lw, y1, y2)) xEnde = xWertR;
+  if (bereichFrei(seite, xLinks + lw, xRechts - lw, y1, y2, reserviert)) xEnde = xRechts;
+  else if (bereichFrei(seite, xLinks + lw, xWertR - lw, y1, y2, reserviert)) xEnde = xWertR;
   if (xEnde === null) return { fehler: 'Unter der Tabelle ist kein Platz für die zwei Zeilen – bitte von Hand eintragen.' };
 
   const seiteNr = L.page;
@@ -796,13 +849,14 @@ function einfuegePlan(n, seite, werte) {
   return { texte, linien: neueLinien, breit: xEnde === xRechts };
 }
 
-function pruefe(original, ausgabe, erwartet) {
+function pruefe(original, ausgabe, erwartet, bilder = [], ohne = null) {
   if (ausgabe.length <= original.length) throw new PDFError('verification', 'Ausgabe zu kurz');
   for (let i = 0; i < original.length; i++) if (ausgabe[i] !== original[i]) throw new PDFError('verification', 'Originalinhalt verändert');
   const neu = new PDFFile(ausgabe);
   const alt = new PDFFile(original);
   if (neu.pageRefs().length !== alt.pageRefs().length) throw new PDFError('verification', 'Seitenzahl');
-  const nachweise = analyze(linesOf(neu));
+  const seitenNeu = seitenDaten(neu);
+  const nachweise = analyze(linesOf(neu, seitenNeu).filter((l) => !ohne || !ohne.has(l.page)));
   if (nachweise.length !== erwartet.length) throw new PDFError('verification', 'Anzahl Nachweise');
   nachweise.forEach((n, i) => {
     const e = erwartet[i];
@@ -810,17 +864,43 @@ function pruefe(original, ausgabe, erwartet) {
     if (wertText(n.indirekt) !== e.indirektText) throw new PDFError('verification', `indirekte Stunden nicht lesbar (${wertText(n.indirekt) || 'leer'})`);
     if (wertText(n.gesamt) !== e.gesamtText) throw new PDFError('verification', `Gesamtstunden nicht lesbar (${wertText(n.gesamt) || 'leer'})`);
   });
+  // Unterschriften: Bild an der geplanten Stelle
+  const nah = (a, b) => Math.abs(a - b) < 0.5;
+  for (const b of bilder) {
+    const s = seitenNeu[b.seite];
+    const da = s && s.grafik.some((g) => g.art === 'bild' && nah(g.x1, b.x) && nah(g.y1, b.y) && nah(g.x2, b.x + b.breite) && nah(g.y2, b.y + b.hoehe));
+    if (!da) throw new PDFError('verification', 'Unterschrift nicht gefunden');
+  }
+}
+
+/** Unterschriftsfeld eines Nachweises: unter der Summenzeile oder oben auf der folgenden Seite */
+function feldFuer(n, seiten, nachweise) {
+  const summe = n.direkt ? n.direkt.label : null;
+  const seite = summe ? summe.page : n.letzteSeite;
+  if (!seiten[seite]) return null;
+  const feld = unterschriftsFeld(seiten[seite], summe ? summe.y : Infinity);
+  if (feld) return feld;
+  const naechste = seite + 1;
+  if (naechste < seiten.length && !nachweise.some((x) => x !== n && x.ersteSeite === naechste)) {
+    return unterschriftsFeld(seiten[naechste]);
+  }
+  return null;
 }
 
 /**
  * Verarbeitet eine PDF.
- * Sind die Felder vorhanden, werden nur die Werte eingetragen. Fehlen sie (Kilanka-Vorlage nur mit „Summe“),
- * fuegt die App die zwei Zeilen unter der Summenzeile im Stil der Tabelle ein.
- * @returns {{nachweise: object[], ausgabe: Uint8Array|null, fehler: string|null, eintragungen: object[]}}
+ * Rechnungsseiten (Kilanka „Bericht“) werden entfernt. Sind die Felder vorhanden, werden nur die Werte eingetragen.
+ * Fehlen sie (Kilanka-Vorlage nur mit „Summe“), fuegt die App die zwei Zeilen unter der Summenzeile im Stil der
+ * Tabelle ein. Ist eine Unterschrift der Fachkraft hinterlegt, kommt sie ueber die Linie „die Richtigkeit bestätigt“.
+ * @param {Uint8Array} data
+ * @param {string} standortId
+ * @param {{unterschriften?: {name:string, breite:number, hoehe:number, farbe:number[], alpha:Uint8Array}[]}} [optionen]
+ * @returns {{nachweise: object[], ausgabe: Uint8Array|null, fehler: string|null, eintragungen: object[], entfernt: number[]}}
  */
-export function verarbeite(data, standortId) {
+export function verarbeite(data, standortId, optionen = {}) {
   const standort = standortById(standortId);
-  const ergebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [] };
+  const unterschriften = optionen.unterschriften || [];
+  const ergebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [] };
   let file;
   try {
     file = new PDFFile(data);
@@ -833,34 +913,74 @@ export function verarbeite(data, standortId) {
     return ergebnis;
   }
   let seiten, nachweise;
+  let ohne = null; // Rechnungsseiten, die nicht entfernt werden konnten: bei der Analyse ueberspringen
+  let rechnung = [];
   try {
     seiten = seitenDaten(file);
-    nachweise = analyze(linesOf(file, seiten));
+    rechnung = seiten.map((s, i) => (istRechnungsSeite(s) ? i : -1)).filter((i) => i >= 0);
   } catch (_) {
     ergebnis.fehler = 'Der Inhalt der PDF konnte nicht gelesen werden.';
-    return ergebnis;
-  }
-  if (!nachweise.length || !nachweise.some((n) => n.eintraege.length || n.direkt)) {
-    ergebnis.fehler = 'In dieser PDF wurde kein Leistungsnachweis erkannt.';
     return ergebnis;
   }
   // Auswertung oder Liste aus Zeitnachweisen (von dieser App erstellt, evtl. neu gespeichert): nichts eintragen
   const ersteZeile = seiten[0] && seiten[0].lines[0] ? seiten[0].lines[0].runs.map((r) => r.text).join(' ').toLowerCase() : '';
   if (/^indirekte zeit · (auswertung zeitnachweis|liste aller mitarbeiter)/.test(ersteZeile)) {
-    ergebnis.nachweise = [];
     ergebnis.fehler = 'Das ist eine Auswertung eines Zeitnachweises (von Indirekte Zeit erstellt), kein Leistungsnachweis.';
+    return ergebnis;
+  }
+  // Rechnungsseiten entfernen: neue Datei nur mit den uebrigen Seiten
+  if (rechnung.length && rechnung.length < seiten.length) {
+    const behalten = seiten.map((_, i) => i).filter((i) => !rechnung.includes(i));
+    try {
+      const ohneRechnung = nurSeiten(file, behalten, seiten);
+      file = new PDFFile(ohneRechnung);
+      seiten = seitenDaten(file);
+      ergebnis.entfernt = rechnung.map((i) => i + 1);
+    } catch (_) {
+      ohne = new Set(rechnung);
+    }
+  } else if (rechnung.length) ohne = new Set(rechnung);
+  try {
+    nachweise = analyze(linesOf(file, seiten).filter((l) => !ohne || !ohne.has(l.page)));
+  } catch (_) {
+    ergebnis.fehler = 'Der Inhalt der PDF konnte nicht gelesen werden.';
+    return ergebnis;
+  }
+  if (!nachweise.length || !nachweise.some((n) => n.eintraege.length || n.direkt)) {
+    ergebnis.fehler = rechnung.length === seiten.length && rechnung.length
+      ? 'Das ist eine Rechnung, kein Leistungsnachweis.'
+      : 'In dieser PDF wurde kein Leistungsnachweis erkannt.';
+    ergebnis.entfernt = [];
     return ergebnis;
   }
 
   const eintragungen = [];
   const linien = [];
+  const bilder = [];
+
+  // Unterschrift der Fachkraft (nur wenn Unterschriften hinterlegt sind)
+  const unterschreiben = (n, r, feld, hindernisse = []) => {
+    if (!unterschriften.length) return;
+    const fk = (n.fachkraft || '').trim();
+    if (!fk) { r.unterschrift = { status: 'ohneFachkraft', text: 'Im Nachweis steht keine betreuende Fachkraft, deshalb keine Unterschrift.' }; return; }
+    if (!feld) { r.unterschrift = { status: 'keinFeld', text: 'Kein Feld für die Unterschrift gefunden.' }; return; }
+    const seite = seiten[feld.seite];
+    if (hatUnterschrift(seite, feld)) { r.unterschrift = { status: 'vorhanden', text: 'Die Unterschrift steht schon im Nachweis.' }; return; }
+    const u = unterschriftZu(fk, unterschriften);
+    if (!u) { r.unterschrift = { status: 'fehlt', text: `Keine Unterschrift für ${fk} hinterlegt.` }; return; }
+    const platz = unterschriftPlatz(seite, feld, u, hindernisse);
+    if (!platz) { r.unterschrift = { status: 'keinPlatz', name: u.name, text: 'Über der Unterschriftslinie ist kein Platz, deshalb keine Unterschrift.' }; return; }
+    bilder.push({ ...platz, bild: u });
+    r.unterschrift = { status: 'eingefuegt', name: u.name, text: `Unterschrift eingefügt: ${u.name}` };
+  };
+
   nachweise.forEach((n, i) => {
     const tage = anwesenheitstage(n);
     const r = {
       nummer: i + 1, name: n.name, fachkraft: n.fachkraft, zeitraum: n.zeitraum, bewilligt: n.bewilligt, tage: tage.map(String),
       anzahlTage: tage.length, mehrfachTage: mehrfachTage(n).map((t) => t.kurz), eintraege: n.eintraege.length,
       direkt: null, direktText: null, indirekt: null, indirektText: null, gesamt: null, gesamtText: null,
-      formel: null, status: 'bereit', fehlertext: null, hinweise: [], eingefuegt: false,
+      formel: null, status: 'bereit', fehlertext: null, hinweise: [], eingefuegt: false, unterschrift: null,
       seite: n.indirekt ? n.indirekt.label.page : n.direkt ? n.direkt.label.page : n.letzteSeite,
     };
     const fehler = (text) => { r.status = 'fehler'; r.fehlertext = text; ergebnis.nachweise.push(r); };
@@ -911,15 +1031,25 @@ export function verarbeite(data, standortId) {
       r.hinweise.push(`Die Gesamtstunden (${r.gesamtText}) liegen über den bewilligten ${DE.format(n.bewilligt)} Std.`);
     }
 
+    // Feld fuer die Unterschrift: der Platz darueber bleibt frei
+    const feld = feldFuer(n, seiten, nachweise);
+    const reserviert = feld ? [unterschriftsBereich(feld)] : [];
+
     // Felder fehlen: Zeilen einfuegen
     if (!n.indirekt && !n.gesamt) {
-      const plan = einfuegePlan(n, seiten[n.direkt ? n.direkt.label.page : 0], [r.indirektText, r.gesamtText]);
+      const seiteNr = n.direkt ? n.direkt.label.page : 0;
+      const plan = einfuegePlan(n, seiten[seiteNr], [r.indirektText, r.gesamtText], reserviert.filter((x) => x.seite === seiteNr));
       if (plan.fehler) return fehler(plan.fehler);
       r.eingefuegt = true;
       r.seite = n.direkt.label.page;
       eintragungen.push(...plan.texte);
       linien.push(...plan.linien);
       ergebnis.nachweise.push(r);
+      // neue Zeilen als Hindernis fuer die Unterschrift
+      const xs = plan.linien.flatMap((l) => [l.x1, l.x2]), ys = plan.linien.flatMap((l) => [l.y1, l.y2]);
+      const zeilen = feld && feld.seite === seiteNr && xs.length
+        ? [{ x1: Math.min(...xs), x2: Math.max(...xs), y1: Math.min(...ys), y2: Math.max(...ys) }] : [];
+      unterschreiben(n, r, feld, zeilen);
       return;
     }
 
@@ -933,6 +1063,7 @@ export function verarbeite(data, standortId) {
       if (vi === r.indirektText && vg === r.gesamtText) {
         r.status = 'bereitsErgaenzt';
         ergebnis.nachweise.push(r);
+        unterschreiben(n, r, feld);
         return;
       }
       return fehler(`Die Felder sind schon ausgefüllt (indirekt ${vi || 'leer'}, gesamt ${vg || 'leer'}) – nichts überschrieben.`);
@@ -942,17 +1073,29 @@ export function verarbeite(data, standortId) {
     eintragungen.push(platzierung(n.indirekt, r.indirektText, vorbild, n.direkt ? n.direkt.label : null, n.stundenKopf, n.stundenSpalte));
     eintragungen.push(platzierung(n.gesamt, r.gesamtText, vorbild, n.direkt ? n.direkt.label : null, n.stundenKopf, n.stundenSpalte));
     ergebnis.nachweise.push(r);
+    unterschreiben(n, r, feld);
   });
 
-  if (!eintragungen.length) return ergebnis;
+  // nur die Rechnungsseite entfernt (z. B. Nachweis schon ergaenzt): die neue Datei ist das Ergebnis
+  if (!eintragungen.length && !bilder.length) {
+    if (ergebnis.entfernt.length) ergebnis.ausgabe = file.data;
+    return ergebnis;
+  }
   try {
-    const { data: out, placed } = stamp(eintragungen, file, linien);
-    pruefe(file.data, out, ergebnis.nachweise);
+    const { data: out, placed } = stamp(eintragungen, file, linien, bilder);
+    pruefe(file.data, out, ergebnis.nachweise, bilder, ohne);
     ergebnis.ausgabe = out;
     ergebnis.eintragungen = placed.filter((p) => !NEUE_ZEILEN.includes(p.text));
   } catch (e) {
     ergebnis.fehler = `Die Werte konnten nicht sicher eingetragen werden (${e.message}). Die Datei wurde nicht verändert.`;
-    for (const r of ergebnis.nachweise) if (r.status === 'bereit') { r.status = 'fehler'; r.fehlertext = 'Nicht eingetragen.'; }
+    for (const r of ergebnis.nachweise) {
+      if (r.status === 'bereit') { r.status = 'fehler'; r.fehlertext = 'Nicht eingetragen.'; }
+      if (r.unterschrift && r.unterschrift.status === 'eingefuegt') r.unterschrift = { status: 'fehler', text: 'Die Unterschrift wurde nicht eingefügt.' };
+    }
+    if (ergebnis.entfernt.length) {
+      ergebnis.ausgabe = file.data;
+      ergebnis.fehler = `Die Werte konnten nicht sicher eingetragen werden (${e.message}). Gespeichert wird nur der Nachweis ohne Rechnungsseite.`;
+    }
   }
   return ergebnis;
 }
