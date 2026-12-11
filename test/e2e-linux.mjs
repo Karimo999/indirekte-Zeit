@@ -77,7 +77,7 @@ try {
   await wd('POST', `${S}/window/rect`, { width: 1280, height: 800 }).catch(() => {});
   await sleep(2500);
 
-  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.7.0', 'Version aus der App');
+  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.8.0', 'Version aus der App');
   await bild('1-start.png');
   // die App merkt sich den Standort – fuer den Test immer mit Segeberg beginnen
   await js('document.getElementById("st-segeberg").click()');
@@ -186,7 +186,7 @@ try {
   if (existsSync(auswertung + '.pdf')) {
     const pdf = new Uint8Array(readFileSync(auswertung + '.pdf'));
     const text = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
-    pruefe(istBericht(pdf) && text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Indirekte Zeit 1.7.0'), 'Inhalt der Auswertung');
+    pruefe(istBericht(pdf) && text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Indirekte Zeit 1.8.0'), 'Inhalt der Auswertung');
   }
   pruefe(readFileSync(EXCEL).equals(readFileSync(join(F, 'zeitnachweis_muster_mia_2026-09.xlsx'))), 'Zeitnachweis (Excel) unverändert');
   await bild('7-auswertung.png');
