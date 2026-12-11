@@ -71,6 +71,7 @@ writeFileSync(join(ROOT, 'dist/artefakt.html'), `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Indirekte Zeit</title>
+<meta name="claude:search" content="Testversion der Desktop-App Indirekte Zeit im Browser. Man legt Kilanka-Leistungsnachweise (PDF) oder Zeitnachweise (Excel) ab; die Seite trägt indirekte Stunden und Gesamtstunden ein, lässt Rechnungsseiten weg, setzt hinterlegte Unterschriften ein und speichert die ergänzten PDFs. Schlichte Oberfläche mit Reitern, Liste und PDF-Vorschau, ähnlich einem Stundenrechner oder PDF-Ergänzer.">
 <style>
 ${css}
 </style>
