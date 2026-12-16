@@ -43,7 +43,7 @@ copyFileSync(join(F, 'zeitnachweis_schulbegleiter_max_2026-09.xlsx'), EXCEL2);
 const UNTERSCHRIFTEN = '/tmp/indirekte-zeit-e2e/Unterschriften';
 mkdirSync(UNTERSCHRIFTEN, { recursive: true });
 copyFileSync(join(F, 'unterschrift_schulbegleiter_max.png'), join(UNTERSCHRIFTEN, 'Schulbegleiter Max.png'));
-copyFileSync(join(F, 'unterschrift_foto.jpg'), join(UNTERSCHRIFTEN, 'Ole Fachkraft.jpg'));
+copyFileSync(join(F, 'unterschrift_foto.jpg'), join(UNTERSCHRIFTEN, 'Unterschrift_Ole_Fachkraft_Scan.jpg'));
 const BERICHT = '/tmp/indirekte-zeit-e2e/Bericht/Bericht_Sammel.pdf';
 mkdirSync(dirname(BERICHT), { recursive: true });
 copyFileSync(join(F, '24_bericht_sammel.pdf'), BERICHT);

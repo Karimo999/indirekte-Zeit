@@ -11,7 +11,7 @@ import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, samml
 import { Tag } from '../src/engine/nachweis.js';
 import { istBericht } from '../src/engine/pdfneu.js';
 import { entpacken } from '../src/app/ui.js';
-import { namensSchluessel, unterschriftZu } from '../src/engine/namen.js';
+import { namensSchluessel, unterschriftZu, unterschriftSuchen, anzeigeName } from '../src/engine/namen.js';
 import { unterschriftenAlsText, unterschriftenAusText } from '../src/engine/unterschrift.js';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'faelle');
@@ -175,7 +175,27 @@ function testUnterschrift(name, breite = 420, hoehe = 140, farbe = [20, 40, 120]
     ['Müller, Anna Maria', [u('Anna Müller')], 'Anna Müller'],
     ['Müller, Anna Maria', [u('Anna Müller'), u('Maria Müller')], null],
     ['Müller, Anna', [u('Anna Müller'), u('Anna Maria Müller')], 'Anna Müller'],
+    // weitere Wörter im Dateinamen (Wunsch 16.12.): Name wird trotzdem gefunden
+    ['Anisimova, Viktoriya', [u('Viktoriya_Anisimova_Unterschrift.png')], 'Viktoriya_Anisimova_Unterschrift.png'],
+    ['Anisimova, Viktoriya', [u('Unterschrift von Viktoriya Anisimova (Scan 2).jpg')], 'Unterschrift von Viktoriya Anisimova (Scan 2).jpg'],
+    ['Anisimova, Viktoriya', [u('AnisimovaViktoriyaUnterschrift.png')], 'AnisimovaViktoriyaUnterschrift.png'],
+    ['Anisimova, Viktoriya', [u('Anisimova Viktoriya neu blau')], 'Anisimova Viktoriya neu blau'],
+    ['Anisimova, Viktoriya', [u('Anisimova_Unterschrift.png')], null],
+    ['Anisimova, Viktoriya', [u('Anisimova Viktoriya alt'), u('Anisimova Viktoriya')], 'Anisimova Viktoriya'],
+    ['Neu, Peter', [u('Peter Neu.png')], 'Peter Neu.png'],
+    ['Anisimova, Viktoriya', [u('Viktoriya Anisimova blau'), u('Viktoriya Anisimova rot')], null],
   ];
+  const namen = [
+    ['Unterschrift_Anisimova_Viktoriya (2).png', 'Anisimova Viktoriya'],
+    ['AnisimovaViktoriyaUnterschrift.png', 'Anisimova Viktoriya'],
+    ['Viktoriya_Anisimova_Unterschrift_final.PNG', 'Viktoriya Anisimova'],
+    ['Anisimova, Viktoriya.jpg', 'Anisimova, Viktoriya'],
+  ];
+  for (const [datei, soll] of namen) {
+    if (anzeigeName(datei) !== soll) { fehler++; console.log(`FEHLER Anzeigename ${datei}: ${anzeigeName(datei)}`); } else ok++;
+  }
+  const zweideutig = unterschriftSuchen('Anisimova, Viktoriya', [u('Viktoriya Anisimova blau'), u('Viktoriya Anisimova rot')]);
+  if (zweideutig.mehrdeutig.length !== 2) { fehler++; console.log('FEHLER: zwei gleich gute Unterschriften nicht als mehrdeutig erkannt'); } else ok++;
   for (const [fk, liste, soll] of faelle) {
     const t = unterschriftZu(fk, liste);
     if ((t ? t.name : null) !== soll) { fehler++; console.log(`FEHLER Zuordnung ${fk}: ${t ? t.name : 'keine'} statt ${soll || 'keine'}`); } else ok++;

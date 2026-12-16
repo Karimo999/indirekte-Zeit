@@ -5,7 +5,7 @@ import { verarbeite, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '.
 import { leseZeitnachweis, berechneZeitnachweis } from '../engine/zeitnachweis.js';
 import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname } from '../engine/bericht.js';
 import { istBericht } from '../engine/pdfneu.js';
-import { namensTeile, namensSchluessel } from '../engine/namen.js';
+import { namensTeile, namensSchluessel, anzeigeName } from '../engine/namen.js';
 import { unterschriftenAlsText, unterschriftenAusText } from '../engine/unterschrift.js';
 import { unterschriftAusBild, vorschauUrl, nameAusDatei } from './bild.js';
 
@@ -381,7 +381,7 @@ export function starte(p) {
     for (const b of bilder) {
       const name = nameAusDatei(b.name);
       if (namensTeile(name).length < 2) {
-        fehler.push(`${b.name}: Bitte Vor- und Nachnamen als Dateinamen verwenden, z. B. „Anisimova Viktoriya.png“.`);
+        fehler.push(`${b.name}: Im Dateinamen müssen Vor- und Nachname stehen, z. B. „Anisimova Viktoriya.png“ oder „Viktoriya_Anisimova_Unterschrift.png“.`);
         continue;
       }
       try {
@@ -397,9 +397,9 @@ export function starte(p) {
       if (i >= 0) state.unterschriften[i] = u;
       else state.unterschriften.push(u);
     }
-    state.unterschriften.sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    state.unterschriften.sort((a, b) => anzeigeName(a.name).localeCompare(anzeigeName(b.name), 'de'));
     if (neu.length) await unterschriftenSichern();
-    return { neu: neu.length, namen: neu.map((u) => u.name), fehler };
+    return { neu: neu.length, namen: neu.map((u) => anzeigeName(u.name)), fehler };
   }
 
   async function unterschriftEntfernen(u) {
@@ -408,7 +408,7 @@ export function starte(p) {
     const ok = await unterschriftenSichern();
     alleNeuBerechnen();
     renderAlles();
-    if (ok) status(`Unterschrift ${u.name} entfernt.`);
+    if (ok) status(`Unterschrift ${anzeigeName(u.name)} entfernt.`);
   }
 
   function standortSetzen(id) {
@@ -785,11 +785,15 @@ export function starte(p) {
       box.append(el('div', 'u-leer', 'Noch keine Unterschriften hinterlegt. Bilder hierher ziehen oder „Unterschriften hinzufügen …“ wählen.'));
       return;
     }
-    // in wie vielen geladenen Nachweisen die Unterschrift eingesetzt wird
+    // bei welcher Fachkraft und in wie vielen geladenen Nachweisen die Unterschrift eingesetzt wird
     const eingesetzt = new Map();
     for (const d of pdfDateien()) {
       for (const n of d.ergebnis.nachweise) {
-        if (n.unterschrift && n.unterschrift.status === 'eingefuegt') eingesetzt.set(n.unterschrift.name, (eingesetzt.get(n.unterschrift.name) || 0) + 1);
+        if (!n.unterschrift || n.unterschrift.status !== 'eingefuegt') continue;
+        const e = eingesetzt.get(n.unterschrift.name) || { anzahl: 0, bei: new Set() };
+        e.anzahl++;
+        if (n.fachkraft) e.bei.add(n.fachkraft);
+        eingesetzt.set(n.unterschrift.name, e);
       }
     }
     for (const u of state.unterschriften) {
@@ -797,17 +801,17 @@ export function starte(p) {
       z.setAttribute('role', 'listitem');
       const bild = el('div', 'u-bild');
       const img = el('img');
-      img.alt = `Unterschrift ${u.name}`;
+      img.alt = `Unterschrift ${anzeigeName(u.name)}`;
       if (!u.url) { try { u.url = vorschauUrl(u); } catch (_) { u.url = ''; } }
       if (u.url) img.src = u.url;
       bild.append(img);
       const text = el('div', 'u-text');
-      text.append(el('div', 'name', u.name));
-      const k = eingesetzt.get(u.name) || 0;
-      if (k) text.append(el('div', 'info', `in ${anzahl(k, 'geladenem Nachweis', 'geladenen Nachweisen')} eingesetzt`));
+      text.append(el('div', 'name', anzeigeName(u.name)));
+      const e = eingesetzt.get(u.name);
+      if (e) text.append(el('div', 'info', `eingesetzt bei ${[...e.bei].join(', ')} (${anzahl(e.anzahl, 'Nachweis', 'Nachweise')})`));
       const weg = el('button', 'link', 'Entfernen');
       weg.type = 'button';
-      weg.title = `Unterschrift ${u.name} entfernen`;
+      weg.title = `Unterschrift ${anzeigeName(u.name)} entfernen`;
       weg.addEventListener('click', () => unterschriftEntfernen(u));
       z.append(bild, text, weg);
       box.append(z);
@@ -1058,7 +1062,7 @@ export function starte(p) {
     // waehrend des Ladens hinzugefuegte Unterschriften behalten
     const schon = new Set(state.unterschriften.map((u) => namensSchluessel(u.name)));
     state.unterschriften = [...state.unterschriften, ...liste.filter((u) => !schon.has(namensSchluessel(u.name)))]
-      .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+      .sort((a, b) => anzeigeName(a.name).localeCompare(anzeigeName(b.name), 'de'));
     if (state.dateien.length) alleNeuBerechnen();
     renderAlles();
   })();

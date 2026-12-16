@@ -41,9 +41,11 @@ zwei Nachkommastellen, kaufmännisch gerundet.
      erkennt die App am Inhalt (Rechnungsnummer, Positionstabelle) und speichert nur die Leistungsnachweise.
      Die neue Datei enthält nichts mehr von der Rechnung.
 4. Reiter **Unterschriften**: Bilder der Unterschriften (PNG oder JPG, Scan oder Handyfoto) hineinziehen
-   oder **Unterschriften hinzufügen …**. Der Dateiname ist der Name der Fachkraft, z. B.
-   `Anisimova Viktoriya.png` (Reihenfolge, Komma, Unterstriche und Umlaute egal). Die App macht das Papier
-   durchsichtig, schneidet den Rand ab und speichert die Unterschriften auf dem Rechner (bleiben bei Updates).
+   oder **Unterschriften hinzufügen …**. Im Dateinamen stehen Vor- und Nachname der Fachkraft, z. B.
+   `Anisimova Viktoriya.png` oder `Viktoriya_Anisimova_Unterschrift.jpg`; weitere Wörter, Reihenfolge, Komma,
+   Unterstriche, Groß-/Kleinschreibung und Umlaute sind egal. Passen zwei verschiedene Unterschriften gleich
+   gut, nimmt die App keine und sagt Bescheid. Die App macht das Papier durchsichtig, schneidet den Rand ab und
+   speichert die Unterschriften auf dem Rechner (bleiben bei Updates).
    - Passt der Name zur „Betreuenden Fachkraft“ im Nachweis, kommt die Unterschrift über die Linie
      „die Richtigkeit bestätigt“: mittig, höchstens 28 pt hoch (wie in Kilanka), nie breiter als die Linie.
    - Steht dort schon eine Unterschrift (z. B. aus der Kilanka-App), bleibt sie unverändert.

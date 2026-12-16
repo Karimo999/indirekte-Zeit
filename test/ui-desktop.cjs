@@ -42,7 +42,7 @@ const DATEIEN = {
   'C:\\Users\\Moritz\\Downloads\\Tabelle.xlsx': Buffer.from('PK kaputt').toString('base64'),
   'C:\\Users\\Moritz\\Downloads\\Zeitnachweis_Volker.xlsx': b64('zeitnachweis_viel_volker_2026-10.xlsx'),
   'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Schulbegleiter_Max.png': b64('unterschrift_schulbegleiter_max.png'),
-  'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Ole Fachkraft.jpg': b64('unterschrift_foto.jpg'),
+  'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Unterschrift_Ole_Fachkraft_Scan.jpg': b64('unterschrift_foto.jpg'),
   'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Scan.png': b64('unterschrift_schulbegleiter_max.png'),
   'C:\\Users\\Moritz\\Desktop\\Bericht_Sammel.pdf': b64('24_bericht_sammel.pdf'),
 };
@@ -433,14 +433,14 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     pruefe(await page.isHidden('#btn-leeren') && await page.isHidden('#btn-speichern'), 'Unterschriften: kein „Liste leeren“/„Speichern“');
     await ablegen(page, [
       'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Schulbegleiter_Max.png',
-      'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Ole Fachkraft.jpg',
+      'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Unterschrift_Ole_Fachkraft_Scan.jpg',
       'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Scan.png',
     ]);
     await page.waitForTimeout(2500);
     let namenU = await page.$$eval('.u-zeile .name', (xs) => xs.map((x) => x.textContent));
     pruefe(namenU.join('|') === 'Ole Fachkraft|Schulbegleiter Max', 'zwei Unterschriften hinterlegt: ' + namenU.join(', '));
     const stU = await page.textContent('#status');
-    pruefe(stU.includes('2 Unterschriften hinterlegt') && stU.includes('Scan.png') && stU.includes('Vor- und Nachnamen'), 'Meldung mit Hinweis zum Dateinamen: ' + stU);
+    pruefe(stU.includes('2 Unterschriften hinterlegt') && stU.includes('Scan.png') && stU.includes('Vor- und Nachname stehen'), 'Meldung mit Hinweis zum Dateinamen: ' + stU);
     pruefe((await page.textContent('#anz-unterschriften')) === '2', 'Anzahl im Reiter Unterschriften');
     m = await page.evaluate(() => window.__mock);
     const gespeichertU = JSON.parse(m.unterschriftenDatei || '{}');
@@ -448,7 +448,7 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     // aufbereitet: zugeschnitten, Hintergrund durchsichtig, Tintenfarbe blau
     const infos = await page.evaluate(() => [...document.querySelectorAll('.u-bild img')].map((i) => ({ b: i.naturalWidth, h: i.naturalHeight })));
     console.log('Unterschriften:', JSON.stringify(infos), JSON.stringify(gespeichertU.unterschriften.map((u) => [u.name, u.breite, u.hoehe, u.farbe])));
-    const foto = gespeichertU.unterschriften.find((u) => u.name === 'Ole Fachkraft');
+    const foto = gespeichertU.unterschriften.find((u) => u.name.includes('Ole Fachkraft'));
     pruefe(foto && foto.breite <= 900 && foto.hoehe <= 320 && foto.breite / foto.hoehe > 3 && foto.farbe[2] > foto.farbe[0] + 40, 'Foto aufbereitet (zugeschnitten ohne Staubkorn, verkleinert, blaue Tinte)');
     await page.screenshot({ path: path.join(OUT, `${schema}-11-unterschriften.png`) });
 
@@ -464,7 +464,12 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     await page.screenshot({ path: path.join(OUT, `${schema}-12-bericht.png`) });
     await page.click('.zeile >> nth=1');
     detail = await page.textContent('#detail-kopf');
-    pruefe(detail.includes('Unterschrift eingefügt: Ole Fachkraft'), 'zweiter Nachweis: Unterschrift aus dem Foto');
+    pruefe(detail.includes('Unterschrift eingefügt: Ole Fachkraft'), 'zweiter Nachweis: Unterschrift aus dem Foto (Dateiname mit weiteren Wörtern)');
+    await page.click('#tab-unterschriften');
+    const infoU = await page.$$eval('.u-zeile .info', (xs) => xs.map((x) => x.textContent));
+    pruefe(infoU.join('|') === 'eingesetzt bei Fachkraft, Ole (1 Nachweis)|eingesetzt bei Schulbegleiter, Max (1 Nachweis)', 'Reiter zeigt, bei wem die Unterschrift eingesetzt ist: ' + infoU.join(' / '));
+    await page.click('#tab-nachweise');
+    await page.click('.zeile >> nth=1');
     // speichern: nur die Nachweis-Seiten, mit zwei Unterschriften
     await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Desktop\\Bericht_Sammel_ergaenzt.pdf', geschrieben: [], datenMerken: true }); });
     await page.click('#btn-speichern');

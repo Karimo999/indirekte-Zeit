@@ -9,7 +9,7 @@ import { TextExtractor, layoutLines, FontInfo, standardWidths } from './text.js'
 import { bundledFont } from './fonts.js';
 import { istRechnungsSeite, nurSeiten } from './seiten.js';
 import { unterschriftsFeld, unterschriftsBereich, hatUnterschrift, unterschriftPlatz } from './unterschrift.js';
-import { unterschriftZu } from './namen.js';
+import { unterschriftSuchen, anzeigeName } from './namen.js';
 
 // ---------------------------------------------------------------- Zahlen
 
@@ -966,12 +966,17 @@ export function verarbeite(data, standortId, optionen = {}) {
     if (!feld) { r.unterschrift = { status: 'keinFeld', text: 'Kein Feld für die Unterschrift gefunden.' }; return; }
     const seite = seiten[feld.seite];
     if (hatUnterschrift(seite, feld)) { r.unterschrift = { status: 'vorhanden', text: 'Die Unterschrift steht schon im Nachweis.' }; return; }
-    const u = unterschriftZu(fk, unterschriften);
+    const { treffer: u, mehrdeutig } = unterschriftSuchen(fk, unterschriften);
+    if (mehrdeutig.length) {
+      const namen = mehrdeutig.map((x) => `„${anzeigeName(x.name)}“`).join(' und ');
+      r.unterschrift = { status: 'mehrdeutig', text: `Zu ${fk} passen mehrere Unterschriften (${namen}), deshalb keine. Bitte die falsche entfernen.` };
+      return;
+    }
     if (!u) { r.unterschrift = { status: 'fehlt', text: `Keine Unterschrift für ${fk} hinterlegt.` }; return; }
     const platz = unterschriftPlatz(seite, feld, u, hindernisse);
     if (!platz) { r.unterschrift = { status: 'keinPlatz', name: u.name, text: 'Über der Unterschriftslinie ist kein Platz, deshalb keine Unterschrift.' }; return; }
     bilder.push({ ...platz, bild: u });
-    r.unterschrift = { status: 'eingefuegt', name: u.name, text: `Unterschrift eingefügt: ${u.name}` };
+    r.unterschrift = { status: 'eingefuegt', name: u.name, text: `Unterschrift eingefügt: ${anzeigeName(u.name)}` };
   };
 
   nachweise.forEach((n, i) => {
