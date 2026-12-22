@@ -422,20 +422,20 @@ function gleich(was, ist, soll) {
   // Text aus dem Seiteninhalt nehmen: Für jeden Text der Seite bleibt alles Übrige stehen
   const kaputt = [];
   let entfernbar = 0;
-  for (const f of ['28_krank.pdf', '01_muster_sept.pdf', 'kilanka_aktuell_ohne_felder.pdf']) {
+  // die echte Kilanka-PDF liegt nur lokal, nicht im Repository
+  for (const f of readdirSync(DIR).filter((x) => /^(01_muster_sept|28_krank|kilanka_aktuell_ohne_felder)\.pdf$/.test(x))) {
     const file = new PDFFile(daten(f));
-    const ref = file.pageRefs()[0];
-    const inhalt = file.contentData(file.dictionary(ref));
-    const alle = seitenDaten(file)[0].lines.flatMap((l) => l.runs);
-    for (const weg of alle) {
-      const neu = ohneText(inhalt, [weg]);
-      if (!neu) continue;
-      entfernbar++;
-      const ex = new TextExtractor(file);
-      const nachher = layoutLines(ex.glyphenAus(neu, file.pageResources(file.dictionary(ref))), 0).flatMap((l) => l.runs).map(kurz);
-      const soll = alle.filter((r) => r !== weg).map(kurz);
-      if (JSON.stringify(nachher) !== JSON.stringify(soll)) kaputt.push(`${f}: ${weg.text}`);
-    }
+    file.pageRefs().forEach((ref, i) => {
+      const page = file.dictionary(ref);
+      const alle = seitenDaten(file)[i].lines.flatMap((l) => l.runs);
+      for (const weg of alle) {
+        const neu = ohneText(file.contentData(page), [weg]);
+        if (!neu) continue;
+        entfernbar++;
+        const nachher = layoutLines(new TextExtractor(file).glyphenAus(neu, file.pageResources(page)), i).flatMap((l) => l.runs).map(kurz);
+        if (JSON.stringify(nachher) !== JSON.stringify(alle.filter((r) => r !== weg).map(kurz))) kaputt.push(`${f}: ${weg.text}`);
+      }
+    });
   }
   gleich('einzelnen Text entfernen, der Rest bleibt', [kaputt, entfernbar > 150], [[], true]);
   // steht noch anderer Text in derselben Anweisung, wird nichts entfernt
