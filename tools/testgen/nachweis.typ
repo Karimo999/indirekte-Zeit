@@ -138,7 +138,7 @@
     column-gutter: 20pt,
     [
       #text(size: 5.5pt)[SynoFacio UG - Heinrich-Hertz-Str. 18-32a - 25336 Elmshorn] \
-      Kreis Musterstadt \
+      Kreis  #doc.at("kreis", default: "Musterstadt") \
       Fachdienst Jugend \
       Musterweg 1 \
       12345 Musterstadt

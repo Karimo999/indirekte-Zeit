@@ -1,12 +1,14 @@
 // Oberflaeche von „Indirekte Zeit“ – gemeinsam fuer die Desktop-App und die Testversion im Browser.
 // Plattformabhaengiges (Dateien oeffnen/speichern, Updates) kommt ueber das Objekt `p`.
 import { unzipSync, zipSync } from 'fflate';
-import { verarbeite, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '../engine/nachweis.js';
+import { verarbeite, auswahlFuer, STANDORTE, standortById, DE, Tag, pinnebergGrenze } from '../engine/nachweis.js';
 import { leseZeitnachweis, berechneZeitnachweis } from '../engine/zeitnachweis.js';
 import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname } from '../engine/bericht.js';
 import { istBericht } from '../engine/pdfneu.js';
-import { namensTeile, namensSchluessel, anzeigeName } from '../engine/namen.js';
-import { unterschriftenAlsText, unterschriftenAusText } from '../engine/unterschrift.js';
+import { namensTeile, namensSchluessel, anzeigeName, gleichesKind } from '../engine/namen.js';
+import { fachkraftMerken } from '../engine/fachkraft.js';
+import { stundenMerken, gehoertZu } from '../engine/abwesenheit.js';
+import { unterschriftenAlsText, unterschriftenAusText, gemerktesAusText } from '../engine/unterschrift.js';
 import { unterschriftAusBild, vorschauUrl, nameAusDatei } from './bild.js';
 
 export const SUFFIX = '_ergaenzt';
@@ -25,6 +27,7 @@ const speicher = {
 };
 const anzahl = (n, eins, mehr) => `${n} ${n === 1 ? eins : mehr}`;
 const pad = (n) => String(n).padStart(2, '0');
+const WOCHENTAGE = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
 const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 
 /** letztes Datum im Zeitraum („01.10.2026 - 31.10.2026“ -> 31.10.2026) */
@@ -46,7 +49,7 @@ export function mitarbeiterGruppen(dateien, standortId) {
   const gesehen = new Map(); // gleicher Nachweis in mehreren Dateien (z. B. Original und _ergaenzt) nur einmal zaehlen
   for (const d of dateien) {
     for (const n of d.ergebnis.nachweise) {
-      if (n.indirekt === null || n.indirekt === undefined) continue;
+      if (n.indirekt === null || n.indirekt === undefined || auswahlOffen(n)) continue;
       const ende = endeDatum(n.zeitraum);
       const fachkraft = (n.fachkraft || '').replace(/\s+/g, ' ').trim() || 'Ohne Angabe im Nachweis';
       const monat = ende ? `${ende.jahr}-${pad(ende.monat)}` : '?';
@@ -59,7 +62,7 @@ export function mitarbeiterGruppen(dateien, standortId) {
         };
         gruppen.set(key, g);
       }
-      const kennung = [fachkraft, n.name, n.zeitraum, n.direkt, n.anzahlTage].join('|');
+      const kennung = [fachkraft, n.name, n.zeitraum, n.zeilen, n.anzahlTage].join('|');
       if (gesehen.has(kennung)) {
         g.doppelt.push({ d, n, wie: gesehen.get(kennung) });
         continue;
@@ -125,6 +128,51 @@ export function mitarbeiterGruppen(dateien, standortId) {
   return [...gruppen.values()].sort((a, b) => a.fachkraft.localeCompare(b.fachkraft, 'de') || a.key.localeCompare(b.key));
 }
 
+/** im Nachweis stehen mehrere Fachkraefte und es ist noch nicht ausgewaehlt, wer betreut hat */
+const auswahlOffen = (n) => n.fachkraefte.length > 1 && !n.fachkraft;
+
+/** Nachweise, die im Stundenkonto fehlen, bis die Fachkraft ausgewaehlt ist; derselbe Nachweis nur einmal */
+export function ohneAuswahl(dateien) {
+  const offen = new Map();
+  for (const d of dateien) {
+    d.ergebnis.nachweise.forEach((n, i) => {
+      if (n.indirekt === null || !auswahlOffen(n)) return;
+      const kennung = [n.name, n.zeitraum, n.zeilen, n.anzahlTage].join('|');
+      if (!offen.has(kennung)) offen.set(kennung, { d, n, i });
+    });
+  }
+  return [...offen.values()];
+}
+
+/** „05.11., 06.11.“ */
+const tageKurz = (tage) => tage.map((k) => k.tag.kurz).join(', ');
+
+/** „Do 05.11., Fr 06.11. und Mo 09.11.“ */
+function tageText(tage) {
+  const t = tage.map((k) => k.tag.mitWochentag);
+  return [t.slice(0, -1).join(', '), t[t.length - 1]].filter(Boolean).join(' und ');
+}
+
+/**
+ * Was an einem Nachweis noch zu klaeren ist (rot in der Liste). `frage`: Die App braucht dafuer erst eine Antwort,
+ * bis dahin wird die Datei nicht gespeichert.
+ * @returns {{text:string, frage?:boolean}[]}
+ */
+export function offenePunkte(n, standortId) {
+  if (!n) return [{ text: 'Nicht lesbar' }];
+  if (n.status === 'fehler') return [{ text: 'Nicht eingetragen' }];
+  const punkte = [];
+  if (n.kreis && n.kreis !== standortId) punkte.push({ text: `Rechnung geht an Kreis ${standortById(n.kreis).name}` });
+  if (n.unterschrift && n.unterschrift.status === 'auswahl') punkte.push({ text: 'Fachkraft auswählen', frage: true });
+  if (n.krankheit) {
+    const { tage, sgb, offen, konflikt } = n.krankheit;
+    if (offen.length) punkte.push({ text: `Stunden für ${tageText(offen)} eintragen`, frage: true });
+    if (konflikt.length) punkte.push({ text: `Krank am ${tageText(konflikt)}, aber Stunden gebucht` });
+    if (!sgb && tage.some((k) => k.zaehlt) && tage.some((k) => !k.zaehlt && k.centi !== 0)) punkte.push({ text: 'SGB VIII oder IX fehlt in der Abwesenheitsliste' });
+  }
+  return punkte;
+}
+
 async function kopieren(text, knopf) {
   let ok = false;
   try {
@@ -155,7 +203,6 @@ export const istErgaenzt = (name) => /_ergaenzt\.pdf$/i.test(name);
  * @param {{name:string, bytes:Uint8Array, quelle:object, schluessel:string}[]} dateien
  */
 const istExcel = (name) => /\.xlsx$/i.test(name) && !name.split('/').pop().startsWith('~$');
-const istZeitnachweis = (d) => d.art === 'zeitnachweis';
 
 export function entpacken(dateien) {
   const eingaenge = [];
@@ -214,6 +261,8 @@ export function starte(p) {
     auswahl: null, // { id, nachweis }
     ansicht: 'nachweise', // oder 'stundenkonto', 'unterschriften'
     unterschriften: [], // hinterlegte Unterschriften {name, breite, hoehe, farbe, alpha}
+    merkliste: [], // wer bei Nachweisen mit mehreren Fachkraeften betreut hat (siehe fachkraft.js)
+    krankStunden: [], // von Hand eingetragene Stunden fuer Krankheitstage (siehe abwesenheit.js)
     maAuswahl: null, // Schluessel der gewaehlten Mitarbeiter-Gruppe
     beschaeftigt: false,
     zuletzt: null, // zuletzt gespeicherte Datei (fuer „Im Ordner zeigen“)
@@ -240,35 +289,72 @@ export function starte(p) {
       const leute = new Set(g.map((x) => x.fachkraft)).size;
       return status(`${anzahl(leute, 'Mitarbeiter', 'Mitarbeiter')} · zusammen ${DE.format(g.reduce((s, x) => s + x.indirekt, 0))} Std.`);
     }
-    const zeilen = pdfDateien().flatMap((d) => (d.ergebnis.nachweise.length ? d.ergebnis.nachweise.map((n) => ({ d, n })) : [{ d, n: null }]));
-    const bereit = zeilen.filter(({ d, n }) => n && n.status === 'bereit' && !d.gespeichert).length;
-    const gespeichert = zeilen.filter(({ d, n }) => n && n.status === 'bereit' && d.gespeichert).length;
-    const schon = zeilen.filter(({ n }) => n && n.status === 'bereitsErgaenzt').length;
-    const fehler = zeilen.filter(({ n }) => !n || n.status === 'fehler').length;
-    const ohneUnterschrift = zeilen.filter(({ n }) => n && n.unterschrift && n.unterschrift.status === 'fehlt').length;
-    const teile = [];
-    if (bereit) teile.push(`${bereit} ${bereit === 1 ? 'Nachweis' : 'Nachweise'} bereit`);
-    if (gespeichert) teile.push(`${gespeichert} gespeichert`);
-    if (schon) teile.push(`${schon} bereits ergänzt`);
-    if (fehler) teile.push(`${fehler} nicht eingetragen`);
-    if (ohneUnterschrift) teile.push(`${ohneUnterschrift} ohne hinterlegte Unterschrift`);
-    status(teile.join(' · '));
+    const fertig = nachweisZeilen().filter((z) => !istOffen(z));
+    const zahl = (bedingung) => fertig.filter(bedingung).length;
+    const bereit = zahl(({ d, n }) => n.status === 'bereit' && !d.gespeichert);
+    const gespeichert = zahl(({ d, n }) => n.status === 'bereit' && d.gespeichert);
+    const schon = zahl(({ n }) => n.status === 'bereitsErgaenzt');
+    const ohneListe = zahl(({ n }) => listeFehlt(n));
+    const ohneUnterschrift = zahl(({ n }) => unterschriftFehlt(n));
+    status([
+      bereit && anzahl(bereit, 'Nachweis bereit', 'Nachweise bereit'),
+      gespeichert && `${gespeichert} gespeichert`,
+      schon && `${schon} bereits ergänzt`,
+      ohneListe && `${ohneListe} ohne Abwesenheitsliste`,
+      ohneUnterschrift && `${ohneUnterschrift} ohne Unterschrift`,
+    ].filter(Boolean).join(' · '));
+  }
+
+  /** eine Zeile je Nachweis (oder je Datei ohne erkannten Nachweis) */
+  const nachweisZeilen = () => pdfDateien().flatMap((d) => (d.ergebnis.nachweise.length ? d.ergebnis.nachweise : [null]).map((n, i) => ({ d, n, i })));
+  const istOffen = ({ n }) => offenePunkte(n, state.standort).length > 0;
+  const unterschriftFehlt = (n) => !!n.unterschrift && n.unterschrift.status === 'fehlt';
+  /** Krankheitstage koennen abgerechnet werden, aber die Abwesenheitsliste des Kindes ist nicht geladen */
+  const listeFehlt = (n) => n.liste === 'fehlt' && n.status !== 'bereitsErgaenzt' && krankAbrechenbar();
+  const krankAbrechenbar = () => Object.values(standortById(state.standort).krankTage).some((x) => x > 0);
+
+  /** Link in der Fusszeile: wie viele Nachweise noch offen sind; ein Klick zeigt den naechsten */
+  function renderOffen() {
+    const k = state.ansicht === 'nachweise' ? nachweisZeilen().filter(istOffen).length : 0;
+    $('btn-offen').hidden = !k;
+    $('btn-offen').textContent = `${k} noch offen`;
+  }
+
+  function naechsterOffener() {
+    const zeilen = nachweisZeilen();
+    const hier = zeilen.findIndex(({ d, i }) => state.auswahl && d.id === state.auswahl.id && i === state.auswahl.nachweis);
+    const z = [...zeilen.slice(hier + 1), ...zeilen.slice(0, hier + 1)].find(istOffen);
+    if (!z) return;
+    state.auswahl = { id: z.d.id, nachweis: z.i };
+    renderListe();
+    renderDetail();
+    $('liste').querySelector('[aria-selected="true"]').scrollIntoView({ block: 'nearest' });
+    const feld = $('detail-kopf').querySelector('.fehlt');
+    if (feld) feld.focus();
   }
 
   // ---------------------------------------------------------------- Dateien
-  const optionen = () => ({ unterschriften: state.unterschriften });
+  const pdfDateien = () => state.dateien.filter((d) => d.art === 'nachweis');
+  const abwesenheiten = () => state.dateien.flatMap((d) => (d.art === 'abwesenheit' ? d.listen : []));
+  const optionen = () => ({
+    unterschriften: state.unterschriften, merkliste: state.merkliste, krankStunden: state.krankStunden, abwesenheiten: abwesenheiten(),
+    vergleich: pdfDateien().flatMap((d) => d.ergebnis.nachweise.map((n) => ({ name: n.name, eintraege: n.zeiten }))),
+  });
+  const LEER = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [], entfernteListen: [] };
+  function lies(bytes) {
+    try {
+      return verarbeite(bytes, state.standort, optionen());
+    } catch (_) {
+      return { ...LEER, fehler: 'Unerwarteter Fehler beim Lesen dieser Datei.' };
+    }
+  }
   const gleicheBytes = (a, b) => (!a && !b) || (!!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]));
 
   /** Leistungsnachweise neu berechnen (z. B. nach neuen Unterschriften); „gespeichert“ bleibt, wenn sich nichts ändert */
-  function alleNeuBerechnen() {
-    for (const d of state.dateien) {
-      if (istZeitnachweis(d)) continue;
+  function neuBerechnen(betroffen = () => true) {
+    for (const d of pdfDateien().filter(betroffen)) {
       const alt = d.ergebnis;
-      try {
-        d.ergebnis = verarbeite(d.bytes, state.standort, optionen());
-      } catch (_) {
-        d.ergebnis = { nachweise: [], ausgabe: null, fehler: 'Unerwarteter Fehler beim Lesen dieser Datei.', eintragungen: [], entfernt: [] };
-      }
+      d.ergebnis = lies(d.bytes);
       if (!gleicheBytes(alt.ausgabe, d.ergebnis.ausgabe)) d.gespeichert = null;
     }
     dokumente.clear();
@@ -312,7 +398,7 @@ export function starte(p) {
       fehler.push(...r.fehler);
       if (r.neu) {
         meldungen.push(r.neu === 1 ? `Unterschrift ${r.namen[0]} hinterlegt.` : `${r.neu} Unterschriften hinterlegt.`);
-        alleNeuBerechnen();
+        neuBerechnen();
       }
     }
     const { eingaenge, fehler: entpackFehler, berichte } = entpacken(gelesen.dateien || []);
@@ -320,10 +406,10 @@ export function starte(p) {
     let erste = null;
     let neueZeitnachweise = 0;
     let neueNachweise = 0;
+    const neueListen = [];
     for (let i = 0; i < eingaenge.length; i++) {
       const e = eingaenge[i];
       if (eingaenge.length > 3) status(`Wird gelesen … ${i + 1} von ${eingaenge.length}`);
-      const leeresErgebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [] };
       let datei;
       if (e.art === 'zeitnachweis') {
         let zn;
@@ -331,19 +417,20 @@ export function starte(p) {
         if (zn.fehler) { fehler.push(`${e.name}: ${zn.fehler}`); continue; }
         datei = {
           id: naechsteId++, art: 'zeitnachweis', name: e.name, bytes: e.bytes, quelle: e.quelle, schluessel: e.schluessel,
-          zeitnachweis: zn, zn: berechneZeitnachweis(zn, state.standort), ergebnis: leeresErgebnis, gespeichert: null,
+          zeitnachweis: zn, zn: berechneZeitnachweis(zn, state.standort), ergebnis: LEER, gespeichert: null,
         };
         neueZeitnachweise++;
       } else {
-        let ergebnis;
-        try {
-          ergebnis = verarbeite(e.bytes, state.standort, optionen());
-        } catch (_) {
-          ergebnis = { ...leeresErgebnis, fehler: 'Unerwarteter Fehler beim Lesen dieser Datei.' };
-        }
+        const ergebnis = lies(e.bytes);
         datei = { id: naechsteId++, art: 'nachweis', name: e.name, bytes: e.bytes, quelle: e.quelle, schluessel: e.schluessel, ergebnis, gespeichert: null };
-        neueNachweise++;
-        if (!erste) erste = datei;
+        if (ergebnis.abwesenheiten) {
+          Object.assign(datei, { art: 'abwesenheit', listen: ergebnis.abwesenheiten });
+          listenErsetzen(datei.listen);
+          neueListen.push(...datei.listen);
+        } else {
+          neueNachweise++;
+          if (!erste) erste = datei;
+        }
       }
       const vorhanden = state.dateien.findIndex((d) => d.schluessel === e.schluessel);
       if (vorhanden >= 0) state.dateien[vorhanden] = datei;
@@ -351,10 +438,20 @@ export function starte(p) {
       if (i % 4 === 3) await pause();
     }
     if (erste) state.auswahl = { id: erste.id, nachweis: 0 };
+    // Krankheitstage: Die Reihenfolge von Nachweis und Abwesenheitsliste ist egal, deshalb zum Schluss noch einmal
+    if (abwesenheiten().length) neuBerechnen((d) => d.ergebnis.nachweise.some((n) => n.liste !== 'fehlt' || neueListen.some((l) => gleichesKind(l.name, n.name))));
+    if (neueListen.length && !neueNachweise) {
+      const neu = abwesenheiten().filter((l) => neueListen.includes(l));
+      const zugeordnet = neu.filter((l) => !ohneNachweis().includes(l)).length;
+      if (zugeordnet === neu.length) meldungen.push(`${anzahl(zugeordnet, 'Abwesenheitsliste', 'Abwesenheitslisten')} zugeordnet.`);
+      else if (zugeordnet) meldungen.push(`${zugeordnet} von ${neu.length} Abwesenheitslisten zugeordnet.`);
+      else meldungen.push(neu.length === 1 ? 'Zur Abwesenheitsliste fehlt noch der Leistungsnachweis.' : 'Zu den Abwesenheitslisten fehlen noch die Leistungsnachweise.');
+    }
     // nur eine Art abgelegt: deren Reiter zeigen
-    if (neueZeitnachweise && !neueNachweise) state.ansicht = 'stundenkonto';
-    if (neueNachweise && !neueZeitnachweise) state.ansicht = 'nachweise';
-    if (neueBilder && !neueNachweise && !neueZeitnachweise) state.ansicht = 'unterschriften';
+    const nachweisArt = neueNachweise || neueListen.length;
+    if (neueZeitnachweise && !nachweisArt) state.ansicht = 'stundenkonto';
+    if (nachweisArt && !neueZeitnachweise) state.ansicht = 'nachweise';
+    if (neueBilder && !nachweisArt && !neueZeitnachweise) state.ansicht = 'unterschriften';
     const auswertungen = berichte ? `${berichte === 1 ? 'Eine Auswertung' : `${berichte} Auswertungen`} von Indirekte Zeit ${berichte === 1 ? 'wurde' : 'wurden'} übersprungen.` : '';
     if (fehler.length) return { text: [...meldungen, ...fehler, auswertungen].filter(Boolean).join(' '), fehler: true };
     if (!eingaenge.length && !neueBilder) return { text: auswertungen || 'Keine PDF-, Excel- oder ZIP-Dateien gefunden.', fehler: !auswertungen };
@@ -362,14 +459,84 @@ export function starte(p) {
     return null;
   }
 
+  // ---------------------------------------------------------------- Abwesenheitslisten
+  /** eine neu geladene Liste ersetzt die aeltere desselben Kindes fuer denselben Zeitraum */
+  function listenErsetzen(neu) {
+    const gleich = (a, b) => gleichesKind(a.name, b.name) && a.von.key === b.von.key && a.bis.key === b.bis.key;
+    for (const d of state.dateien) if (d.art === 'abwesenheit') d.listen = d.listen.filter((l) => !neu.some((x) => gleich(x, l)));
+    state.dateien = state.dateien.filter((d) => d.art !== 'abwesenheit' || d.listen.length);
+  }
+
+  /** Listen, zu denen kein Leistungsnachweis geladen ist */
+  const ohneNachweis = () => {
+    const nachweise = nachweisZeilen().map((z) => z.n).filter((n) => n && n.von);
+    return abwesenheiten().filter((l) => !nachweise.some((n) => gehoertZu(l, n)));
+  };
+
+  let zeigerUnten = false; // Maustaste gedrueckt
+  window.addEventListener('pointerdown', () => { zeigerUnten = true; }, true);
+  for (const art of ['pointerup', 'pointercancel']) window.addEventListener(art, () => { zeigerUnten = false; }, true);
+  /** wartet, bis ein laufender Klick fertig ist: Wird vorher neu gezeichnet, geht er verloren */
+  const nachKlick = () => (zeigerUnten ? new Promise((r) => {
+    for (const art of ['pointerup', 'pointercancel']) window.addEventListener(art, () => setTimeout(r, 0), { once: true });
+    setTimeout(r, 1000);
+  }) : pause());
+
+  /** Stunden eines Krankheitstags von Hand; leeres Feld = wieder automatisch */
+  async function krankStundenSetzen(n, tag, feld) {
+    const text = feld.value.trim();
+    const minuten = DE.parseHourMinute(text);
+    const centi = minuten !== null ? DE.centiFromMinutes(minuten) : DE.parseCenti(text);
+    if (state.beschaeftigt || (text && (centi === null || centi < 0 || centi > 2400))) {
+      feld.value = feld.defaultValue;
+      if (!state.beschaeftigt) status(`${tag.mitWochentag}: Bitte die Stunden als Zahl eingeben, z. B. 3,50.`, true);
+      return;
+    }
+    state.krankStunden = stundenMerken(state.krankStunden, n.name, tag, text ? centi : null);
+    neuBerechnen((d) => d.ergebnis.nachweise.some((x) => gleichesKind(x.name, n.name)));
+    renderSpeichern();
+    await nachKlick(); // mit Tab springt der Fokus erst danach weiter
+    const ziel = document.activeElement && document.activeElement.id;
+    if (!state.beschaeftigt) renderAlles();
+    const feldNeu = ziel && $(ziel);
+    if (feldNeu) feldNeu.focus();
+    if (feldNeu && feldNeu.select) feldNeu.select();
+    await sichern('Die Stunden konnten');
+  }
+
   // ---------------------------------------------------------------- Unterschriften
-  async function unterschriftenSichern() {
+  let geladen = null; // Laden der gespeicherten Unterschriften; nach einem Fehler wieder null
+
+  /** Gespeichertes laden (Unterschriften, Auswahl der Fachkraft, Stunden); inzwischen Hinzugefuegtes bleibt */
+  function gespeichertesLaden() {
+    if (geladen || !p.unterschriftenLaden) return geladen;
+    geladen = (async () => {
+      const text = await p.unterschriftenLaden();
+      const liste = unterschriftenAusText(text);
+      const { fachkraefte, krankStunden } = gemerktesAusText(text);
+      if (!liste.length && !fachkraefte.length && !krankStunden.length) return;
+      const schon = new Set(state.unterschriften.map((u) => namensSchluessel(u.name)));
+      state.unterschriften = [...state.unterschriften, ...liste.filter((u) => !schon.has(namensSchluessel(u.name)))]
+        .sort((a, b) => anzeigeName(a.name).localeCompare(anzeigeName(b.name), 'de'));
+      state.merkliste = [...fachkraefte.filter((e) => !state.merkliste.some((x) => x.kind === e.kind && x.monat === e.monat)), ...state.merkliste];
+      state.krankStunden = [...krankStunden.filter((e) => !state.krankStunden.some((x) => x.kind === e.kind && x.tag === e.tag)), ...state.krankStunden];
+      if (state.dateien.length) neuBerechnen();
+      renderAlles();
+    })();
+    geladen.catch(() => { geladen = null; });
+    return geladen;
+  }
+
+  /** Unterschriften, Auswahl und Stunden auf dem Rechner speichern */
+  async function sichern(was = 'Die Unterschriften konnten') {
     if (!p.unterschriftenSpeichern) return true;
     try {
-      await p.unterschriftenSpeichern(unterschriftenAlsText(state.unterschriften));
+      await gespeichertesLaden(); // nie schreiben, ohne gelesen zu haben: sonst waeren hinterlegte Unterschriften weg
+      await p.unterschriftenSpeichern(unterschriftenAlsText(state.unterschriften, { fachkraefte: state.merkliste, krankStunden: state.krankStunden }));
       return true;
     } catch (e) {
-      status(`Die Unterschriften konnten nicht gespeichert werden${e && e.message ? ` (${e.message})` : ''}.`, true);
+      const grund = typeof e === 'string' ? e : e && e.message;
+      status(`${was} nicht gespeichert werden${grund ? ` (${grund})` : ''}.`, true);
       return false;
     }
   }
@@ -398,39 +565,44 @@ export function starte(p) {
       else state.unterschriften.push(u);
     }
     state.unterschriften.sort((a, b) => anzeigeName(a.name).localeCompare(anzeigeName(b.name), 'de'));
-    if (neu.length) await unterschriftenSichern();
+    if (neu.length) await sichern();
     return { neu: neu.length, namen: neu.map((u) => anzeigeName(u.name)), fehler };
   }
 
   async function unterschriftEntfernen(u) {
     if (state.beschaeftigt) return;
     state.unterschriften = state.unterschriften.filter((x) => x !== u);
-    const ok = await unterschriftenSichern();
-    alleNeuBerechnen();
+    const ok = await sichern();
+    neuBerechnen();
     renderAlles();
     if (ok) status(`Unterschrift ${anzeigeName(u.name)} entfernt.`);
+  }
+
+  /** mehrere Fachkraefte im Nachweis: merken, wer betreut hat; Unterschrift und Stundenkonto richten sich danach */
+  async function fachkraftWaehlen(n, name) {
+    if (state.beschaeftigt) return renderDetail();
+    state.merkliste = fachkraftMerken(state.merkliste, auswahlFuer(n), name);
+    neuBerechnen((d) => d.ergebnis.nachweise.some((x) => x.fachkraefte.length > 1));
+    renderAlles();
+    $('fachkraft-wahl').focus();
+    return sichern('Die Auswahl konnte');
   }
 
   function standortSetzen(id) {
     if (state.standort === id) return;
     state.standort = id;
     speicher.set('standort', id);
-    for (const d of state.dateien) {
-      if (istZeitnachweis(d)) d.zn = berechneZeitnachweis(d.zeitnachweis, id);
-      else d.ergebnis = verarbeite(d.bytes, id, optionen());
-      d.gespeichert = null;
-    }
-    dokumente.clear();
+    for (const d of state.dateien) if (d.art === 'zeitnachweis') d.zn = berechneZeitnachweis(d.zeitnachweis, id);
+    neuBerechnen();
     renderAlles();
   }
 
-  function offeneDateien() {
-    return state.dateien.filter((d) => d.ergebnis.ausgabe && !d.gespeichert);
-  }
-  const pdfDateien = () => state.dateien.filter((d) => !istZeitnachweis(d));
+  const ungespeichert = () => pdfDateien().filter((d) => d.ergebnis.ausgabe && !d.gespeichert);
+  /** gespeichert wird nur, was fertig ist: Dateien mit offenen Fragen warten auf die Antwort */
+  const speicherbar = () => ungespeichert().filter((d) => !d.ergebnis.nachweise.some((n) => offenePunkte(n, state.standort).some((x) => x.frage)));
 
   async function speichern() {
-    const liste = offeneDateien();
+    const liste = speicherbar();
     if (!liste.length || state.beschaeftigt) return;
     state.beschaeftigt = true;
     $('btn-speichern').disabled = true;
@@ -561,63 +733,71 @@ export function starte(p) {
 
   function aktuell() {
     if (!state.auswahl) return {};
-    const d = state.dateien.find((x) => x.id === state.auswahl.id && !istZeitnachweis(x));
+    const d = pdfDateien().find((x) => x.id === state.auswahl.id);
     if (!d) return {};
     return { d, n: d.ergebnis.nachweise[state.auswahl.nachweis] || null };
   }
 
-  function statusZeile(n, d) {
-    if (!n) return { text: 'Nicht lesbar', fehler: true };
-    if (n.status === 'fehler') return { text: 'Nicht eingetragen', fehler: true };
-    if (d.gespeichert && d.ergebnis.ausgabe) return { text: 'Gespeichert' };
-    if (n.status === 'bereitsErgaenzt') return { text: 'Bereits ergänzt' };
-    return null;
+  /** graue Zeile unter einem Nachweis: was schon erledigt ist und was fehlt, ohne dass die App es braucht */
+  function notizen(n, d) {
+    if (!n || n.status === 'fehler') return [];
+    return [
+      n.status === 'bereitsErgaenzt' ? 'Bereits ergänzt' : d.gespeichert && 'Gespeichert',
+      // mehrere Fachkraefte im Nachweis: zeigen, wer ausgewaehlt ist, damit eine falsche Auswahl auffaellt
+      n.fachkraefte.length > 1 && n.fachkraft && `Fachkraft: ${n.fachkraft}`,
+      n.krankText && `Kind krank: ${tageKurz(n.krankheit.zusatz)} (${n.krankText} Std.)`,
+      listeFehlt(n) && 'Abwesenheitsliste fehlt',
+      unterschriftFehlt(n) && 'Unterschrift fehlt',
+    ].filter(Boolean);
   }
 
   function renderListe() {
     const liste = $('liste');
     liste.replaceChildren();
-    const pdfs = pdfDateien();
-    if (!pdfs.length) liste.append(el('div', 'liste-hinweis', 'Keine Leistungsnachweise geladen. Die Zeitnachweise stehen unter „Stundenkonto“.'));
-    for (const d of pdfs) {
-      const nachweise = d.ergebnis.nachweise.length ? d.ergebnis.nachweise : [null];
-      nachweise.forEach((n, i) => {
-        const z = el('button', 'zeile');
-        z.type = 'button';
-        z.setAttribute('role', 'option');
-        const sel = state.auswahl && state.auswahl.id === d.id && state.auswahl.nachweis === i;
-        z.setAttribute('aria-selected', String(!!sel));
-        const links = el('div', 'links');
-        links.append(el('div', 'name', (n && n.name) || d.name));
-        const info = [n && n.zeitraum, d.name].filter(Boolean).join(' · ');
-        const infoEl = el('div', 'info', info);
-        infoEl.title = d.quelle && d.quelle.zip ? `${d.quelle.zip} → ${d.name}` : d.name;
-        links.append(infoEl);
-        const s = statusZeile(n, d);
-        if (s) links.append(el('div', 'meldung' + (s.fehler ? ' fehler' : ''), s.text));
-        z.append(links);
-        // nicht eingetragene (nur berechnete) Werte grau
-        const grau = n && n.status === 'fehler' ? ' leise' : '';
-        z.append(el('div', 'zahl direkt', n && n.direktText ? n.direktText : '–'));
-        z.append(el('div', 'zahl' + grau, n && n.indirektText ? n.indirektText : '–'));
-        z.append(el('div', 'zahl gesamt' + grau, n && n.gesamtText ? n.gesamtText : '–'));
-        z.addEventListener('click', () => {
-          state.auswahl = { id: d.id, nachweis: i };
-          renderListe();
-          renderDetail();
-        });
-        liste.append(z);
+    const zeilen = nachweisZeilen();
+    const einzelneListen = ohneNachweis();
+    if (!zeilen.length && !einzelneListen.length) liste.append(el('div', 'liste-hinweis', 'Keine Leistungsnachweise geladen. Die Zeitnachweise stehen unter „Stundenkonto“.'));
+    for (const { d, n, i } of zeilen) {
+      const z = el('button', 'zeile');
+      z.type = 'button';
+      z.setAttribute('role', 'option');
+      z.setAttribute('aria-selected', String(!!state.auswahl && state.auswahl.id === d.id && state.auswahl.nachweis === i));
+      const links = el('div', 'links');
+      links.append(el('div', 'name', (n && n.name) || d.name));
+      const info = el('div', 'info', [n && n.zeitraum, d.name].filter(Boolean).join(' · '));
+      info.title = d.quelle && d.quelle.zip ? `${d.quelle.zip} → ${d.name}` : d.name;
+      links.append(info);
+      for (const punkt of offenePunkte(n, state.standort)) links.append(el('div', 'meldung fehler', punkt.text));
+      const grau = notizen(n, d);
+      if (grau.length) links.append(el('div', 'meldung', grau.join(' · ')));
+      z.append(links);
+      // nicht eingetragene (nur berechnete) Werte grau
+      const leise = n && n.status === 'fehler' ? ' leise' : '';
+      z.append(el('div', 'zahl direkt', n && n.direktText ? n.direktText : '–'));
+      z.append(el('div', 'zahl' + leise, n && n.indirektText ? n.indirektText : '–'));
+      z.append(el('div', 'zahl gesamt' + leise, n && n.gesamtText ? n.gesamtText : '–'));
+      z.addEventListener('click', () => {
+        state.auswahl = { id: d.id, nachweis: i };
+        renderListe();
+        renderDetail();
       });
+      liste.append(z);
+    }
+    for (const l of einzelneListen) {
+      const z = el('div', 'nur-liste');
+      z.append(el('div', 'name', l.name), el('div', 'info', `Abwesenheitsliste ${l.von} - ${l.bis}`), el('div', 'info', 'Leistungsnachweis dazu fehlt'));
+      liste.append(z);
     }
     renderSpeichern();
   }
 
   function renderSpeichern(gruppen) {
-    const offen = offeneDateien().length;
+    const k = speicherbar().length;
     const btn = $('btn-speichern');
-    btn.disabled = !offen || state.beschaeftigt;
+    btn.disabled = !k || state.beschaeftigt;
+    btn.title = !k && ungespeichert().length ? 'Bitte zuerst die offenen Punkte klären (rot in der Liste).' : '';
     const punkte = p.speichernMitDialog ? ' …' : '';
-    btn.textContent = (offen > 1 ? `${offen} Dateien speichern` : 'Speichern') + punkte;
+    btn.textContent = (k > 1 ? `${k} Dateien speichern` : 'Speichern') + punkte;
     if (gruppen) {
       const n = zeitnachweisGruppen(gruppen).length;
       const pdf = $('btn-pdf');
@@ -655,7 +835,20 @@ export function starte(p) {
     if (!gruppen.some((g) => g.key === state.maAuswahl)) state.maAuswahl = gruppen.length ? gruppen[0].key : null;
     const liste = $('liste');
     liste.replaceChildren();
-    if (!gruppen.length) liste.append(el('div', 'liste-hinweis', 'Für keinen Mitarbeiter konnte die indirekte Zeit berechnet werden.'));
+    const offen = ohneAuswahl(state.dateien);
+    if (offen.length) {
+      const hinweis = el('div', 'liste-hinweis', `${offen.length === 1 ? 'Ein Leistungsnachweis fehlt' : `${offen.length} Leistungsnachweise fehlen`} hier noch, weil darin mehrere Fachkräfte stehen. `);
+      const link = el('button', 'link', 'Fachkraft auswählen');
+      link.type = 'button';
+      link.addEventListener('click', () => {
+        state.auswahl = { id: offen[0].d.id, nachweis: offen[0].i };
+        state.ansicht = 'nachweise';
+        renderAlles();
+        $('fachkraft-wahl').focus();
+      });
+      hinweis.append(link);
+      liste.append(hinweis);
+    } else if (!gruppen.length) liste.append(el('div', 'liste-hinweis', 'Für keinen Mitarbeiter konnte die indirekte Zeit berechnet werden.'));
     for (const g of gruppen) {
       const z = el('button', 'zeile');
       z.type = 'button';
@@ -717,8 +910,9 @@ export function starte(p) {
       for (const k of d.zn.klienten) posten(k.name, k.formel, `${DE.format(k.indirekt)} Std.`);
     }
     for (const { d, n } of g.nachweise) {
-      const fehlt = n.status === 'fehler' ? ' · in der PDF nicht eingetragen, hier trotzdem mitgezählt' : '';
-      posten(n.name || d.name, `${[n.zeitraum, n.formel].filter(Boolean).join(' · ')}${fehlt}`, `${n.indirektText} Std.`);
+      const nichtDrin = n.status === 'fehler' && 'in der PDF nicht eingetragen, hier trotzdem mitgezählt';
+      const offen = n.krankheit && n.krankheit.offen.length && `ohne ${tageText(n.krankheit.offen)}, Stunden fehlen noch`;
+      posten(n.name || d.name, [n.zeitraum, n.formel, nichtDrin, offen].filter(Boolean).join(' · '), `${n.indirektText} Std.`);
     }
     if (g.kappung) {
       posten('Obergrenze für den Mitarbeiter insgesamt', `zusammen ${DE.format(g.kappung.vorher)} Std., höchstens ${DE.format(g.kappung.grenze)} Std. (${g.kappung.text})`, `${DE.format(g.kappung.grenze)} Std.`);
@@ -744,36 +938,114 @@ export function starte(p) {
     for (const t of notizen) box.append(el('p', 'leise notiz', t));
   }
 
+  /** „2026-10“ -> „Oktober 2026“ */
+  const monatName = (m) => `${MONATE[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
+
+  /** mehrere Fachkraefte im Nachweis: Auswahl, wer betreut hat */
+  function fachkraftWahl(n) {
+    const teil = el('div');
+    const label = el('label', n.fachkraft ? 'leise' : 'fehler', n.fachkraftAus
+      ? `Auswahl aus ${monatName(n.fachkraftAus)} übernommen`
+      : `${n.fachkraefte.length} Fachkräfte im Nachweis${n.fachkraft ? '' : '. Wer hat betreut?'}`);
+    label.htmlFor = 'fachkraft-wahl';
+    const wahl = el('select', n.fachkraft ? null : 'fehlt');
+    wahl.id = 'fachkraft-wahl';
+    for (const name of [...(n.fachkraft ? [] : ['']), ...n.fachkraefte]) {
+      const o = el('option', null, name || 'Bitte auswählen');
+      o.value = name;
+      wahl.append(o);
+    }
+    wahl.value = n.fachkraft || '';
+    wahl.addEventListener('change', () => { if (wahl.value) fachkraftWaehlen(n, wahl.value); });
+    teil.append(wahl, label);
+    return teil;
+  }
+
+  /** Krankheitstage des Kindes: abrechenbare Tage mit ihren Stunden (aenderbar), die uebrigen in einer Zeile */
+  function krankheitsTeile(n) {
+    if (listeFehlt(n)) return ['Abwesenheitsliste fehlt'];
+    if (!n.krankheit) return [];
+    const { tage, sgb, grenze } = n.krankheit;
+    const teile = [];
+    if (n.liste === 'teil') teile.push('Die Abwesenheitsliste deckt nicht den ganzen Zeitraum ab.');
+    if (!tage.length) return ['keine', ...teile];
+    if (!krankAbrechenbar()) return [`${tageKurz(tage)} (${tage.length === 1 ? 'zählt' : 'zählen'} in ${standortById(state.standort).name} nicht)`, ...teile];
+    teile.unshift(`${sgb ? `SGB ${sgb}` : 'SGB unbekannt'}: ${anzahl(grenze, 'Tag', 'Tage')} im Monat abrechenbar`);
+    const mitFeld = tage.filter((k) => k.zaehlt || k.art === 'hand');
+    if (mitFeld.length) {
+      const felder = el('div', 'krank-tage');
+      for (const k of mitFeld) {
+        const id = `krank-${k.tag.iso}`;
+        const label = el('label', null, k.tag.mitWochentag);
+        felder.append(label);
+        if (k.art === 'nachweis') {
+          felder.append(el('span', 'zahl', DE.format(k.centi)), el('span', 'leise', 'Std., stehen schon im Nachweis'));
+          continue;
+        }
+        label.htmlFor = id;
+        const feld = el('input', k.art === 'offen' ? 'fehlt' : null);
+        Object.assign(feld, { id, type: 'text', inputMode: 'decimal', autocomplete: 'off', defaultValue: k.centi === null ? '' : DE.format(k.centi) });
+        feld.addEventListener('change', () => krankStundenSetzen(n, k.tag, feld));
+        const woher = { normal: () => `Std., wie ${k.wie.mitWochentag}`, hand: () => 'Std., von Hand', offen: () => `Std. bitte eintragen, ein normaler ${WOCHENTAGE[k.tag.wochentag]} zum Vergleich fehlt (0 = keine Begleitung geplant)` }[k.art]();
+        felder.append(feld, el('span', k.art === 'offen' ? 'fehler' : 'leise', woher));
+      }
+      teile.push(felder);
+    }
+    const rest = tage.filter((k) => !mitFeld.includes(k));
+    if (rest.length) teile.push(`nicht abrechenbar: ${tageKurz(rest)}`);
+    return teile;
+  }
+
   function renderDetail() {
     const { d, n } = aktuell();
     const kopf = $('detail-kopf');
     kopf.replaceChildren();
+    kopf.hidden = !d;
     if (!d) {
       $('vorschau').replaceChildren();
       return;
     }
     kopf.append(el('p', 'titel', (n && n.name) || d.name));
-    const meta = [n && n.zeitraum, n && n.fachkraft ? `Fachkraft: ${n.fachkraft}` : null].filter(Boolean);
-    kopf.append(el('p', 'leise', meta.length ? meta.join(' · ') : d.name));
     if (n && n.indirektText) {
-      kopf.append(el('p', 'werte', `Indirekt ${n.indirektText} Std. · Gesamt ${n.gesamtText} Std.`));
+      kopf.append(el('p', 'werte', `Direkt ${n.direktText} + Indirekt ${n.indirektText} = Gesamt ${n.gesamtText} Std.`));
     }
-    if (n && n.formel && n.indirektText) kopf.append(el('p', 'leise', `Berechnung: ${n.formel}`));
     if (!n) kopf.append(el('p', 'fehler', d.ergebnis.fehler || 'Kein Leistungsnachweis erkannt.'));
     else if (n.status === 'fehler') kopf.append(el('p', 'fehler', `Nicht in die PDF eingetragen: ${n.fehlertext}`));
-    else if (n.status === 'bereitsErgaenzt') {
-      kopf.append(el('p', 'leise', d.ergebnis.ausgabe ? 'Die Stunden sind schon eingetragen.' : 'Diese Datei ist bereits ergänzt – es gibt nichts zu speichern.'));
+    if (n && d.ergebnis.fehler) kopf.append(el('p', 'fehler', d.ergebnis.fehler));
+    if (n && n.kreis && n.kreis !== state.standort) {
+      const { name } = standortById(n.kreis);
+      const hinweis = el('p', 'fehler', `Die Rechnung geht an Kreis ${name}. `);
+      const link = el('button', 'link', `Auf ${name} umstellen`);
+      link.type = 'button';
+      link.addEventListener('click', () => standortSetzen(n.kreis));
+      hinweis.append(link);
+      kopf.append(hinweis);
     }
-    const entfernt = d.ergebnis.entfernt || [];
+
+    const angaben = el('dl', 'angaben');
+    const angabe = (titel, ...teile) => {
+      const dd = el('dd');
+      for (const t of teile.flat().filter(Boolean)) dd.append(typeof t === 'string' ? el('div', null, t) : t);
+      if (dd.childNodes.length) angaben.append(el('dt', null, titel), dd);
+    };
+    if (n) {
+      angabe('Zeitraum', n.zeitraum);
+      angabe('Fachkraft', n.fachkraefte.length > 1 ? fachkraftWahl(n) : n.fachkraft);
+      angabe('Krankheitstage', krankheitsTeile(n));
+      if (n.krankheit && n.krankheit.konflikt.length) angabe('', el('div', 'fehler', `Am ${tageText(n.krankheit.konflikt)} steht „Krank“ in der Abwesenheitsliste, im Nachweis sind aber Stunden gebucht. Bitte in Kilanka prüfen.`));
+      if (n.krankText) angabe('Summe', `${n.summeVorher} + ${n.krankText} Kind krank = ${n.direktText} Std.`);
+      if (n.indirektText) angabe('Berechnung', n.formel);
+      if (n.unterschrift) angabe('Unterschrift', n.unterschrift.text);
+    }
+    const { entfernt, entfernteListen } = d.ergebnis;
     if (entfernt.length) {
-      kopf.append(el('p', 'leise', entfernt.length === 1
-        ? 'Die Rechnungsseite wird weggelassen, gespeichert wird nur der Leistungsnachweis.'
-        : `${entfernt.length} Rechnungsseiten werden weggelassen, gespeichert werden nur die Leistungsnachweise.`));
+      const was = [entfernt.length > entfernteListen.length && 'Rechnung', entfernteListen.length && 'Abwesenheitsliste'].filter(Boolean).join(' und ');
+      angabe('Weggelassen', entfernt.length > 1 ? `${was} (${entfernt.length} Seiten)` : was);
     }
-    if (n && n.unterschrift) kopf.append(el('p', 'leise', n.unterschrift.text));
-    if (n) for (const h of n.hinweise) kopf.append(el('p', 'leise', h));
-    if (d.ergebnis.fehler && n) kopf.append(el('p', 'fehler', d.ergebnis.fehler));
-    if (typeof d.gespeichert === 'string') kopf.append(el('p', 'leise', 'Gespeichert: ' + d.gespeichert));
+    if (n) angabe('Hinweis', n.hinweise);
+    if (n && n.status === 'bereitsErgaenzt') angabe('Speichern', d.ergebnis.ausgabe ? 'Die Stunden stehen schon in der Datei.' : 'nicht nötig, die Datei ist schon ergänzt');
+    if (typeof d.gespeichert === 'string') angabe('Gespeichert', d.gespeichert);
+    kopf.append(angaben);
     renderVorschau(d, n);
   }
 
@@ -849,6 +1121,7 @@ export function starte(p) {
       }
     }
     renderSpeichern(gruppen);
+    renderOffen();
     standardStatus(gruppen);
   }
 
@@ -946,7 +1219,15 @@ export function starte(p) {
 
   // ---------------------------------------------------------------- Bedienung
   $('version').textContent = p.versionText || '';
-  for (const s of STANDORTE) $('st-' + s.id).addEventListener('click', () => standortSetzen(s.id));
+  // ein Knopf je Standort: ein neuer Eintrag in STANDORTE genuegt
+  for (const s of STANDORTE) {
+    const b = el('button', null, s.name);
+    b.type = 'button';
+    b.id = 'st-' + s.id;
+    b.setAttribute('role', 'radio');
+    b.addEventListener('click', () => standortSetzen(s.id));
+    $('standort').append(b);
+  }
   $('standort').addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     const i = STANDORTE.findIndex((s) => s.id === state.standort);
@@ -972,6 +1253,7 @@ export function starte(p) {
   });
   $('btn-unterschrift').addEventListener('click', () => hinzufuegen(() => p.bilderOeffnen()));
   $('btn-speichern').addEventListener('click', speichern);
+  $('btn-offen').addEventListener('click', naechsterOffener);
   $('btn-pdf').addEventListener('click', berichteSpeichern);
   $('auswahl-liste').addEventListener('click', () => auswahlSchliessen('liste'));
   $('auswahl-zip').addEventListener('click', () => auswahlSchliessen('zip'));
@@ -1046,26 +1328,14 @@ export function starte(p) {
         $('btn-update').hidden = false;
         $('btn-update').disabled = false;
       },
-      ungespeichert: () => offeneDateien().length,
+      ungespeichert: () => ungespeichert().length,
       knopf: $('btn-update'),
     });
   }
 
   renderAlles();
 
-  // gespeicherte Unterschriften laden (danach geladene Nachweise neu berechnen)
-  (async () => {
-    if (!p.unterschriftenLaden) return;
-    let liste = [];
-    try { liste = unterschriftenAusText(await p.unterschriftenLaden()); } catch (_) { liste = []; }
-    if (!liste.length) return;
-    // waehrend des Ladens hinzugefuegte Unterschriften behalten
-    const schon = new Set(state.unterschriften.map((u) => namensSchluessel(u.name)));
-    state.unterschriften = [...state.unterschriften, ...liste.filter((u) => !schon.has(namensSchluessel(u.name)))]
-      .sort((a, b) => anzeigeName(a.name).localeCompare(anzeigeName(b.name), 'de'));
-    if (state.dateien.length) alleNeuBerechnen();
-    renderAlles();
-  })();
+  Promise.resolve(gespeichertesLaden()).catch(() => { /* beim naechsten Speichern noch einmal versuchen */ });
 
   return { hinzufuegen, state };
 }

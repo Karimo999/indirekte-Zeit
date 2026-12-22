@@ -1,5 +1,5 @@
 """Kopiert die Testfaelle (Typst-0.13-Fassung) nach web/test/faelle und schreibt erwartet.json."""
-import json, os, shutil
+import json, os, shutil, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'out')
 ZIEL = os.path.join(HERE, '..', '..', 'test', 'faelle')
@@ -19,6 +19,13 @@ for f, e in sorted(exp.items()):
         continue
     shutil.copy(os.path.join(OUT, f), os.path.join(ZIEL, f))
     erwartet[f] = e
+# Abwesenheitslisten (ohne erwartete Werte, sie stehen in test/run.mjs)
+for f in sorted(os.listdir(OUT)):
+    if f.startswith('abwesenheit_') and (not auswahl or any(f.startswith(a) for a in auswahl)):
+        shutil.copy(os.path.join(OUT, f), os.path.join(ZIEL, f))
+# Bericht und Abwesenheitsliste in einer Datei
+subprocess.run(['qpdf', '--empty', '--deterministic-id', '--pages', os.path.join(ZIEL, '28_krank.pdf'), os.path.join(ZIEL, 'abwesenheit_karl_viii.pdf'), '--',
+                os.path.join(ZIEL, 'abwesenheit_im_bericht.pdf')], check=True)
 erwartet = dict(sorted(erwartet.items()))
 erwartet['kilanka_aktuell_ohne_felder.pdf'] = {'variant': 'alt', 'nachweise': [
     {'tage': 7, 'direkt': '30,83', 'indirekt': '1,40', 'gesamt': '32,23', 'fachkraft': 'Schulbegleiter, Max', 'pinneberg': {'indirekt': '6,17', 'gesamt': '37,00'}}]}

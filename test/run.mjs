@@ -5,14 +5,17 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verarbeite, seitenDaten } from '../src/engine/nachweis.js';
 import { PDFFile } from '../src/engine/file.js';
-import { PRef, PStream } from '../src/engine/core.js';
+import { PDict, PName, PRef, PStream } from '../src/engine/core.js';
+import { TextExtractor, layoutLines, ohneText } from '../src/engine/text.js';
 import { leseZeitnachweis, berechneZeitnachweis } from '../src/engine/zeitnachweis.js';
 import { erstelleBericht, erstelleListe, berichtDateiname, listeDateiname, sammlungDateiname, zeitraumKurz } from '../src/engine/bericht.js';
 import { Tag } from '../src/engine/nachweis.js';
 import { istBericht } from '../src/engine/pdfneu.js';
-import { entpacken } from '../src/app/ui.js';
+import { entpacken, mitarbeiterGruppen, ohneAuswahl } from '../src/app/ui.js';
 import { namensSchluessel, unterschriftZu, unterschriftSuchen, anzeigeName } from '../src/engine/namen.js';
-import { unterschriftenAlsText, unterschriftenAusText } from '../src/engine/unterschrift.js';
+import { abwesenheitslisten, krankeSchultage, sgbAus, normaleStunden, bewerteKrankheit, gemerkteStunden, stundenMerken } from '../src/engine/abwesenheit.js';
+import { unterschriftenAlsText, unterschriftenAusText, gemerktesAusText } from '../src/engine/unterschrift.js';
+import { namenTrennen, gemerkteFachkraft, fachkraftMerken } from '../src/engine/fachkraft.js';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'faelle');
 const erwartet = JSON.parse(readFileSync(join(DIR, 'erwartet.json'), 'utf8'));
@@ -41,6 +44,7 @@ for (const standort of ['segeberg', 'pinneberg']) {
       if (n.anzahlTage !== x.tage) probleme.push(`Tage ${n.anzahlTage} statt ${x.tage}`);
       if (n.direktText !== x.direkt) probleme.push(`direkt ${n.direktText} statt ${x.direkt}`);
       if (x.fachkraft && n.fachkraft !== x.fachkraft) probleme.push(`Fachkraft ${n.fachkraft} statt ${x.fachkraft}`);
+      if (x.fachkraefte && JSON.stringify(n.fachkraefte) !== JSON.stringify(x.fachkraefte)) probleme.push(`Fachkräfte ${JSON.stringify(n.fachkraefte)} statt ${JSON.stringify(x.fachkraefte)}`);
       const soll = standort === 'pinneberg' && x.pinneberg ? x.pinneberg : x;
       if (soll.indirekt && n.indirektText !== soll.indirekt) probleme.push(`indirekt ${n.indirektText} statt ${soll.indirekt}`);
       if (soll.gesamt && n.gesamtText !== soll.gesamt) probleme.push(`gesamt ${n.gesamtText} statt ${soll.gesamt}`);
@@ -207,6 +211,276 @@ function testUnterschrift(name, breite = 420, hoehe = 140, farbe = [20, 40, 120]
   const gleich = zurueck.length === 2 && zurueck.every((x, i) => x.name === unterschriften[i].name && x.breite === unterschriften[i].breite
     && x.alpha.length === unterschriften[i].alpha.length && x.alpha.every((a, k) => a === unterschriften[i].alpha[k]));
   if (!gleich || unterschriftenAusText('kaputt').length || unterschriftenAusText('').length) { fehler++; console.log('FEHLER: Unterschriften speichern/laden'); } else ok++;
+}
+
+function gleich(was, ist, soll) {
+  if (JSON.stringify(ist) === JSON.stringify(soll)) ok++;
+  else { fehler++; console.log(`FEHLER ${was}: ${JSON.stringify(ist)} statt ${JSON.stringify(soll)}`); }
+}
+
+// Mehrere Fachkräfte im Feld „Betreuende Fachkraft“ (z. B. auch ehemalige)
+{
+  const [ANNA, JONAS, MAX] = ['Muster, Anna', 'Beispiel, Jonas', 'Schulbegleiter, Max'];
+  // Namen trennen: [Zeilen im Feld, Namen]
+  const felder = [
+    [[], []],
+    [[MAX], [MAX]],
+    [[ANNA, JONAS, MAX], [ANNA, JONAS, MAX]],
+    [['Muster, Anna, Beispiel, Jonas,', 'Schulbegleiter, Max'], [ANNA, JONAS, MAX]],
+    [['Muster, Anna, Beispiel,', 'Jonas, Schulbegleiter, Max'], [ANNA, JONAS, MAX]],
+    [['Muster, Anna; Beispiel, Jonas;', 'Schulbegleiter, Max'], [ANNA, JONAS, MAX]],
+    [['Muster, Anna / Beispiel, Jonas /', 'Schulbegleiter, Max'], [ANNA, JONAS, MAX]],
+    [['Muster, Anna und Schulbegleiter, Max'], [ANNA, MAX]],
+    [['Anna Muster, Jonas Beispiel,', 'Max Schulbegleiter'], ['Anna Muster', 'Jonas Beispiel', 'Max Schulbegleiter']],
+    // zwei Personen mit doppelten Namen bleiben zwei
+    [['da Silva, Maria Luisa, von Heide,', 'Anna Lena'], ['da Silva, Maria Luisa', 'von Heide, Anna Lena']],
+    [['da Silva, Maria Luisa'], ['da Silva, Maria Luisa']],
+    // ein langer Name über zwei Zeilen bleibt eine Person
+    [['Müller-Lüdenscheidt-Hohenstein,', 'Anna-Maria'], ['Müller-Lüdenscheidt-Hohenstein, Anna-Maria']],
+    [['Müller-Lüdenscheidt, Anna-Maria', 'Sophie'], ['Müller-Lüdenscheidt, Anna-Maria Sophie']],
+    [['Müller-Lüdenscheidt-Hohenstein,', 'Anna-Maria', JONAS], ['Müller-Lüdenscheidt-Hohenstein, Anna-Maria', JONAS]],
+    // dieselbe Person zweimal (alte und neue Zuständigkeit in Kilanka)
+    [['Schulbegleiter, Max, Schulbegleiter, Max'], [MAX]],
+  ];
+  for (const [zeilen, soll] of felder) {
+    const ist = namenTrennen(zeilen);
+    if (JSON.stringify(ist) !== JSON.stringify(soll)) { fehler++; console.log(`FEHLER Namen trennen ${JSON.stringify(zeilen)}: ${JSON.stringify(ist)}`); } else ok++;
+  }
+
+  // Auswahl merken: je Kind, gilt ab diesem Monat weiter, solange niemand Neues im Nachweis steht
+  const klara = (monat, namen = [ANNA, JONAS, MAX]) => ({ kind: 'Kind, Klara', monat, namen });
+  const nurOktober = fachkraftMerken([], klara('2026-10'), MAX);
+  gleich('gemerkt im selben Monat', gemerkteFachkraft(nurOktober, klara('2026-10')), { name: MAX, aus: null });
+  gleich('gilt im Folgemonat weiter', gemerkteFachkraft(nurOktober, klara('2026-11')), { name: MAX, aus: '2026-10' });
+  gleich('gilt über den Jahreswechsel', gemerkteFachkraft(nurOktober, klara('2027-01')), { name: MAX, aus: '2026-10' });
+  gleich('gilt nicht rückwärts', gemerkteFachkraft(nurOktober, klara('2026-09')), null);
+  gleich('gilt nicht für ein anderes Kind', gemerkteFachkraft(nurOktober, { ...klara('2026-10'), kind: 'Kind, Emil' }), null);
+  gleich('neue Person im Folgemonat: neu fragen', gemerkteFachkraft(nurOktober, klara('2026-11', [ANNA, JONAS, MAX, 'Neu, Nora'])), null);
+  gleich('jemand weniger im Folgemonat', gemerkteFachkraft(nurOktober, klara('2026-11', [ANNA, MAX])), { name: MAX, aus: '2026-10' });
+  gleich('gewählte Person steht nicht mehr drin', gemerkteFachkraft(nurOktober, klara('2026-11', [ANNA, JONAS])), null);
+  gleich('selber Monat erneut exportiert, neue Person dazu', gemerkteFachkraft(nurOktober, klara('2026-10', [ANNA, JONAS, MAX, 'Neu, Nora'])), { name: MAX, aus: null });
+  const abNovember = fachkraftMerken(nurOktober, klara('2026-11'), ANNA);
+  gleich('Wechsel im November ändert Oktober nicht', gemerkteFachkraft(abNovember, klara('2026-10')), { name: MAX, aus: null });
+  gleich('nach dem Wechsel gilt die neue Auswahl weiter', gemerkteFachkraft(abNovember, klara('2026-12')), { name: ANNA, aus: '2026-11' });
+  const korrigiert = fachkraftMerken(abNovember, klara('2026-11'), JONAS);
+  gleich('Auswahl im selben Monat geändert', gemerkteFachkraft(korrigiert, klara('2026-11')), { name: JONAS, aus: null });
+  gleich('kein doppelter Eintrag je Kind und Monat', korrigiert.length, 2);
+  gleich('Name des Kindes steht nicht in der Merkliste', /klara/i.test(JSON.stringify(korrigiert)), false);
+
+  // im Nachweis: ohne Auswahl keine Unterschrift, sonst genau die der ausgewählten Person
+  const alleDrei = [testUnterschrift('Anna Muster'), testUnterschrift('Jonas Beispiel'), testUnterschrift('Max Schulbegleiter')];
+  const nurAnna = [alleDrei[0]];
+  for (const datei of ['26_mehrere_zeilen.pdf', '27_mehrere_komma.pdf']) {
+    const data = new Uint8Array(readFileSync(join(DIR, datei)));
+    const lies = (unterschriften, merkliste) => {
+      const n = verarbeite(data, 'segeberg', { unterschriften, merkliste }).nachweise[0];
+      return [n.fachkraft, n.unterschrift.status, n.unterschrift.name || null];
+    };
+    gleich(`${datei}: alle drei hinterlegt, nichts ausgewählt`, lies(alleDrei, []), [null, 'auswahl', null]);
+    gleich(`${datei}: nur eine andere Person hinterlegt`, lies(nurAnna, []), [null, 'auswahl', null]);
+    gleich(`${datei}: Max ausgewählt`, lies(alleDrei, nurOktober), [MAX, 'eingefuegt', 'Max Schulbegleiter']);
+    gleich(`${datei}: Max ausgewählt, aber nur Anna hinterlegt`, lies(nurAnna, nurOktober), [MAX, 'fehlt', null]);
+  }
+  {
+    const data = new Uint8Array(readFileSync(join(DIR, '27_mehrere_komma.pdf')));
+    gleich('Nachweis nennt den Monat der übernommenen Auswahl', verarbeite(data, 'segeberg', { merkliste: nurOktober }).nachweise[0].fachkraftAus, '2026-10');
+  }
+
+  // Stundenkonto: Stunden nur für die ausgewählte Person, ohne Auswahl für niemanden
+  {
+    const datei = (name, merkliste) => ({ name, ergebnis: verarbeite(new Uint8Array(readFileSync(join(DIR, name))), 'segeberg', { merkliste }) });
+    const konto = (dateien) => mitarbeiterGruppen(dateien, 'segeberg').map((g) => [g.fachkraft, g.monatText, g.indirekt]);
+    const beide = (merkliste) => [datei('26_mehrere_zeilen.pdf', merkliste), datei('27_mehrere_komma.pdf', merkliste)];
+    gleich('Stundenkonto ohne Auswahl', konto(beide([])), []);
+    gleich('Stundenkonto mit Auswahl', konto(beide(abNovember)), [[ANNA, 'November 2026', 200], [MAX, 'Oktober 2026', 160]]);
+    // offene Nachweise nennen, derselbe Nachweis in zwei Dateien zählt einmal
+    const doppelt = [...beide([]), datei('26_mehrere_zeilen.pdf', []), datei('07_alt_nur_summe.pdf', [])];
+    gleich('noch auszuwählen', ohneAuswahl(doppelt).map(({ d, i }) => [d.name, i]), [['26_mehrere_zeilen.pdf', 0], ['27_mehrere_komma.pdf', 0]]);
+    gleich('nichts mehr auszuwählen', ohneAuswahl(beide(abNovember)), []);
+  }
+
+  // Speichern: Unterschriften und Auswahl zusammen; ältere Dateien haben noch keine Auswahl
+  {
+    const stunden = stundenMerken([], 'Kind, Klara', new Tag(2026, 11, 5), 450);
+    const text = unterschriftenAlsText(alleDrei, { fachkraefte: korrigiert, krankStunden: stunden });
+    gleich('Unterschriften mit Auswahl gespeichert', unterschriftenAusText(text).map((u) => u.name), ['Anna Muster', 'Jonas Beispiel', 'Max Schulbegleiter']);
+    gleich('Auswahl und Stunden nach dem Laden', gemerktesAusText(text), { fachkraefte: korrigiert, krankStunden: stunden });
+    const nichts = { fachkraefte: [], krankStunden: [] };
+    gleich('Datei ohne Auswahl (bis 1.8.1)', gemerktesAusText(JSON.stringify({ version: 1, unterschriften: [] })), nichts);
+    gleich('kaputte Datei', gemerktesAusText('{kaputt'), nichts);
+    gleich('kaputte Einträge ausgelassen', gemerktesAusText(JSON.stringify({
+      fachkraefte: [null, { kind: 'a' }, { ...korrigiert[0], namen: 'x' }, korrigiert[0]], krankStunden: [null, { ...stunden[0], centi: '450' }, { ...stunden[0], centi: -5 }, stunden[0]],
+    })), { fachkraefte: [korrigiert[0]], krankStunden: stunden });
+  }
+}
+
+// Abwesenheitsliste: lesen, Krankheitstage je Monat bewerten, Stunden vom normalen gleichen Wochentag
+{
+  const seitenAus = (datei) => seitenDaten(new PDFFile(new Uint8Array(readFileSync(join(DIR, datei)))));
+  const kurz = (l) => [l.name, String(l.von), String(l.bis), l.eintraege.map((e) => [String(e.von), String(e.bis), e.grund, e.kommentar].join('|'))];
+  gleich('Abwesenheitsliste gelesen', abwesenheitslisten(seitenAus('abwesenheit_karl_viii.pdf')).map(kurz), [['Kind, Karl', '01.11.2026', '30.11.2026', [
+    '05.11.2026|05.11.2026|Krank SGB VIII|', '12.11.2026|16.11.2026|Krank|', '20.11.2026|20.11.2026|Urlaub|',
+    '25.11.2026|25.11.2026|Krank|Mutter hat morgens in der Schule angerufen, die Schulbegleitung war schon auf dem Weg und wurde nach Hause geschickt',
+  ]]]);
+  gleich('mehrere Kinder in einer Datei', abwesenheitslisten(seitenAus('abwesenheit_zwei_kinder.pdf')).map(kurz), [
+    ['Kind, Klara', '01.10.2026', '31.10.2026', []], ['Kind, Emil', '01.09.2026', '30.09.2026', ['03.09.2026|04.09.2026|Krank|']],
+  ]);
+  gleich('Leistungsnachweis ist keine Abwesenheitsliste', abwesenheitslisten(seitenAus('28_krank.pdf')), []);
+
+  gleich('SGB aus Texten', ['Krank SGB VIII', 'Krank SGB IX', 'krank sgb 8', 'Krank (SGB9)', 'Bildung gem. § 35a SGB VIII.', 'Krank', 'SGB XII'].map(sgbAus), ['VIII', 'IX', 'VIII', 'IX', 'VIII', null, null]);
+  // nur Krank zählt, nur Montag bis Freitag; Zeiträume werden in Tage aufgeteilt, doppelte Einträge zählen einmal
+  const [viii] = abwesenheitslisten(seitenAus('abwesenheit_karl_viii.pdf'));
+  gleich('Krankheitstage aus der Liste', krankeSchultage([viii, viii]).map((k) => `${k.tag} ${k.sgb}`), [
+    '05.11.2026 VIII', '12.11.2026 VIII', '13.11.2026 VIII', '16.11.2026 VIII', '25.11.2026 VIII',
+  ]);
+  const krank = (grund, von, bis = von) => ({ name: 'Kind, Karl', von: new Tag(2026, 11, 1), bis: new Tag(2026, 11, 30), eintraege: [{ von, bis, grund, kommentar: '' }] });
+  gleich('andere Gründe zählen nicht', krankeSchultage(['Urlaub', 'Krankenhaus', 'Ferien', 'Klassenfahrt'].map((g) => krank(g, new Tag(2026, 11, 5)))), []);
+  gleich('SGB unbekannt', krankeSchultage([krank('Krank', new Tag(2026, 11, 5))]).map((k) => k.sgb), [null]);
+
+  // Grenze je Kalendermonat: SGB VIII zwei Tage, SGB IX ein Tag, unbekannt vorsichtig wie der kleinere Wert
+  const PINNEBERG = { VIII: 2, IX: 1 };
+  const tage = (sgb, ...liste) => liste.map(([m, t]) => ({ tag: new Tag(2026, m, t), sgb }));
+  const zaehlt = (liste, grenzen, stunden = () => 500) => bewerteKrankheit(liste, grenzen, stunden).filter((k) => k.zaehlt).map((k) => k.tag.kurz);
+  const november = [[11, 5], [11, 12], [11, 13], [11, 25]];
+  gleich('SGB VIII: die ersten zwei im Monat', zaehlt(tage('VIII', ...november), PINNEBERG), ['05.11.', '12.11.']);
+  gleich('SGB IX: nur der erste im Monat', zaehlt(tage('IX', ...november), PINNEBERG), ['05.11.']);
+  gleich('SGB unbekannt: nur der erste', zaehlt(tage(null, ...november), PINNEBERG), ['05.11.']);
+  gleich('neuer Monat, neue Grenze', zaehlt(tage('IX', [11, 27], [11, 30], [12, 1], [12, 2]), PINNEBERG), ['27.11.', '01.12.']);
+  gleich('Segeberg: keiner', zaehlt(tage('VIII', ...november), { VIII: 0, IX: 0 }), []);
+  gleich('Tag ohne Schulbegleitung (0 Std.) verbraucht die Grenze nicht', zaehlt(tage('IX', ...november), PINNEBERG, (t) => (t.day === 5 ? 0 : 500)), ['12.11.']);
+  gleich('unbekannte Stunden verbrauchen die Grenze', zaehlt(tage('IX', ...november), PINNEBERG, () => null), ['05.11.']);
+
+  // Stunden eines Krankheitstages: wie am gleichen Wochentag, an dem nur „Schulbegleitung“ steht
+  const e = (t, stunden, inhalt = 'Schulbegleitung', bemerkung = '') => ({ tag: new Tag(2026, 11, t), stunden, minuten: null, inhalt, bemerkung });
+  const wie = (t, eintraege) => { const s = normaleStunden(new Tag(2026, 11, t), eintraege); return s && [s.centi, s.wie.kurz]; };
+  gleich('Abweichende Zeit zählt nicht als normal', wie(5, [e(12, 200, 'Schulbegleitung - Abweichende Zeit'), e(26, 350)]), [350, '26.11.']);
+  gleich('andere Tätigkeit zählt nicht als normal', wie(5, [e(12, 800, 'Klassenfahrt'), e(26, 350)]), [350, '26.11.']);
+  gleich('Tag ohne Bemerkung geht vor', wie(13, [e(6, 150, 'Schulbegleitung', 'SB Termin ab 9:30 Uhr'), e(27, 200)]), [200, '27.11.']);
+  gleich('sonst auch mit Bemerkung', wie(13, [e(6, 150, 'Schulbegleitung', 'SB Termin ab 9:30 Uhr')]), [150, '06.11.']);
+  gleich('häufigster Wert gewinnt', wie(5, [e(12, 300), e(19, 350), e(26, 350)]), [350, '19.11.']);
+  gleich('bei Gleichstand der nächste Tag', wie(10, [e(3, 250), e(24, 300)]), [250, '03.11.']);
+  gleich('mehrere Einträge am Tag werden addiert', wie(5, [e(12, 300), e(12, 100)]), [400, '12.11.']);
+  gleich('nur derselbe Wochentag', wie(5, [e(2, 300), e(3, 250)]), null);
+
+  // von Hand eingetragene Stunden je Kind und Tag; leer = wieder automatisch
+  const t5 = new Tag(2026, 11, 5);
+  const einmal = stundenMerken([], 'Kind, Karl', t5, 450);
+  gleich('Stunden gemerkt', [gemerkteStunden(einmal, 'Kind, Karl', t5), gemerkteStunden(einmal, 'Kind, Karl', new Tag(2026, 11, 6)), gemerkteStunden(einmal, 'Kind, Klara', t5)], [450, undefined, undefined].map((x) => x ?? null));
+  gleich('Stunden geändert', [stundenMerken(einmal, 'Kind, Karl', t5, 0).length, gemerkteStunden(stundenMerken(einmal, 'Kind, Karl', t5, 0), 'Kind, Karl', t5)], [1, 0]);
+  gleich('Stunden wieder leer', stundenMerken(einmal, 'Kind, Karl', t5, null), []);
+  gleich('auch hier kein Name des Kindes', /karl/i.test(JSON.stringify(einmal)), false);
+}
+
+// Krankheitstage im Leistungsnachweis: Die Summe wird angepasst, „Kind krank“ steht nicht in der PDF
+{
+  const daten = (datei) => new Uint8Array(readFileSync(join(DIR, datei)));
+  const listen = (datei) => abwesenheitslisten(seitenDaten(new PDFFile(daten(datei))));
+  const karl = daten('28_krank.pdf');
+  const rechne = (standort, datei, opt = {}, pdf = karl) => verarbeite(pdf, standort, { abwesenheiten: datei ? listen(datei) : [], ...opt });
+  const werte = (r) => { const n = r.nachweise[0]; return [n.direktText, n.krankText, n.indirektText, n.gesamtText, n.status]; };
+  const text = (pdf) => seitenDaten(new PDFFile(pdf)).flatMap((s) => s.lines.map((l) => l.runs.map((x) => x.text).join(' ')));
+
+  gleich('ohne Abwesenheitsliste', [werte(rechne('pinneberg')), rechne('pinneberg').nachweise[0].liste], [['39,50', null, '7,90', '47,40', 'bereit'], 'fehlt']);
+  const viii = rechne('pinneberg', 'abwesenheit_karl_viii.pdf');
+  gleich('Pinneberg SGB VIII: zwei Tage, 20 % auch darauf', [...werte(viii), viii.nachweise[0].summeVorher], ['46,50', '7,00', '9,30', '55,80', 'bereit', '39,50']);
+  gleich('Pinneberg SGB IX: ein Tag', werte(rechne('pinneberg', 'abwesenheit_karl_ix.pdf')), ['43,00', '3,50', '8,60', '51,60', 'bereit']);
+  gleich('Segeberg: Krankheitstage zählen nicht', werte(rechne('segeberg', 'abwesenheit_karl_viii.pdf')), ['39,50', null, '3,00', '42,50', 'bereit']);
+  gleich('Krankheitstage im Einzelnen', viii.nachweise[0].krankheit.tage.map((k) => [k.tag.mitWochentag, k.zaehlt, k.zaehlt ? k.centi : null, k.zaehlt && k.wie ? k.wie.mitWochentag : null]), [
+    ['Do 05.11.', true, 350, 'Do 26.11.'], ['Do 12.11.', true, 350, 'Do 26.11.'], ['Fr 13.11.', false, null, null], ['Mo 16.11.', false, null, null], ['Mi 25.11.', false, null, null],
+  ]);
+  gleich('SGB und Liste', [viii.nachweise[0].krankheit.sgb, viii.nachweise[0].liste], ['VIII', 'da']);
+
+  // in der PDF: neue Zahl an derselben Stelle, in derselben Schrift; alles andere wie im Original
+  const texte = (pdf) => seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.flatMap((l) => l.runs));
+  const zeilen = text(viii.ausgabe);
+  const ab = zeilen.findIndex((z) => z.startsWith('Summe'));
+  gleich('Zeilen in der PDF', zeilen.slice(ab, ab + 3), ['Summe 46,50', 'Indirekte Stunden gesamt 9,30', 'Gesamtstunden 55,80']);
+  gleich('keine Spur von „Kind krank“ und der alten Summe', zeilen.filter((z) => /krank|39,50/i.test(z)), []);
+  const ohneListe = texte(rechne('pinneberg').ausgabe);
+  const mitListe = texte(viii.ausgabe);
+  const kurz = (r) => [r.text, r.fontBaseName.replace(/^.*\+/, ''), r.size, Math.round(r.minX * 10), Math.round(r.y * 10)].join('|');
+  gleich('sonst steht alles am selben Platz', mitListe.map(kurz).filter((k) => !ohneListe.map(kurz).includes(k)).map((k) => k.split('|').slice(0, 2)), [['46,50', 'Lato-Semibold'], ['9,30', 'Lato-Semibold'], ['55,80', 'Lato-Semibold']]);
+  const summe = (runs, t) => { const r = runs.find((x) => x.text === t); return [Math.round(r.minX * 10), Math.round(r.y * 10)]; };
+  gleich('neue Summe an der Stelle der alten', summe(mitListe, '46,50'), summe(ohneListe, '39,50'));
+  gleich('ohne abrechenbaren Tag bleibt die Summe', text(rechne('segeberg', 'abwesenheit_karl_viii.pdf').ausgabe).filter((z) => z.startsWith('Summe')), ['Summe 39,50']);
+
+  // ergänzte Datei noch einmal geladen, ohne und mit Liste: fertig, im Stundenkonto nur einmal
+  const nochmal = verarbeite(viii.ausgabe, 'pinneberg');
+  gleich('ergänzte Datei ohne Liste', [werte(nochmal), nochmal.ausgabe], [['46,50', null, '9,30', '55,80', 'bereitsErgaenzt'], null]);
+  const nochmalMit = rechne('pinneberg', 'abwesenheit_karl_viii.pdf', {}, viii.ausgabe);
+  gleich('ergänzte Datei mit Liste: Tage nicht noch einmal dazu', [werte(nochmalMit), nochmalMit.nachweise[0].hinweise, nochmalMit.ausgabe], [['46,50', '7,00', '9,30', '55,80', 'bereitsErgaenzt'], [], null]);
+  const konto = mitarbeiterGruppen([{ name: 'a', ergebnis: viii }, { name: 'b', ergebnis: nochmal }], 'pinneberg');
+  gleich('Original und ergänzte Datei im Stundenkonto einmal', konto.map((g) => [g.indirekt, g.nachweise.length, g.doppelt.length]), [[930, 1, 1]]);
+  const konto2 = mitarbeiterGruppen([{ name: 'a', ergebnis: rechne('pinneberg') }, { name: 'b', ergebnis: viii }], 'pinneberg');
+  gleich('auch wenn die Summe nur in einer Datei angepasst ist', konto2.map((g) => [g.nachweise.length, g.doppelt.length]), [[1, 1]]);
+
+  // Vorlage mit fertigen Feldern (Direkte, Indirekte, Gesamtstunden): Krankheitstag am Mo 07.09.
+  const sept = verarbeite(daten('01_muster_sept.pdf'), 'pinneberg', { abwesenheiten: [{ name: 'Begleitkind, Maxime', von: new Tag(2026, 9, 1), bis: new Tag(2026, 9, 30), eintraege: [{ von: new Tag(2026, 9, 7), bis: new Tag(2026, 9, 7), grund: 'Krank SGB IX', kommentar: '' }] }] });
+  gleich('Vorlage mit Feldern', werte(sept), ['123,08', '5,25', '13,02', '136,10', 'bereit']);
+  gleich('Vorlage mit Feldern: Zeilen', text(sept.ausgabe).filter((z) => /^(Direkte|Indirekte|Gesamt)/.test(z)), ['Direkte Stunden gesamt 123,08', 'Indirekte Stunden gesamt 13,02', 'Gesamtstunden 136,10']);
+
+  // Text aus dem Seiteninhalt nehmen: Für jeden Text der Seite bleibt alles Übrige stehen
+  const kaputt = [];
+  let entfernbar = 0;
+  for (const f of ['28_krank.pdf', '01_muster_sept.pdf', 'kilanka_aktuell_ohne_felder.pdf']) {
+    const file = new PDFFile(daten(f));
+    const ref = file.pageRefs()[0];
+    const inhalt = file.contentData(file.dictionary(ref));
+    const alle = seitenDaten(file)[0].lines.flatMap((l) => l.runs);
+    for (const weg of alle) {
+      const neu = ohneText(inhalt, [weg]);
+      if (!neu) continue;
+      entfernbar++;
+      const ex = new TextExtractor(file);
+      const nachher = layoutLines(ex.glyphenAus(neu, file.pageResources(file.dictionary(ref))), 0).flatMap((l) => l.runs).map(kurz);
+      const soll = alle.filter((r) => r !== weg).map(kurz);
+      if (JSON.stringify(nachher) !== JSON.stringify(soll)) kaputt.push(`${f}: ${weg.text}`);
+    }
+  }
+  gleich('einzelnen Text entfernen, der Rest bleibt', [kaputt, entfernbar > 150], [[], true]);
+  // steht noch anderer Text in derselben Anweisung, wird nichts entfernt
+  const einer = seitenDaten(new PDFFile(karl))[1].lines.flatMap((l) => l.runs).find((r) => r.text === '39,50');
+  const [[anweisung]] = [...einer.quellen];
+  gleich('Anweisung mit weiterem Text', ohneText(new Uint8Array(anweisung.bis), [{ ...einer, quellen: new Map([[{ ...anweisung, zeichen: 9 }, 5]]) }]), null);
+
+  // Teil des Seiteninhalts nicht lesbar: dann wird nichts ersetzt, sonst ginge er verloren
+  const unlesbar = new PDict([['Contents', [new PStream(new PDict([['Filter', new PName('Unbekannt')]]), new Uint8Array(3))]]]);
+  const fremd = new PDFFile(karl);
+  let gemeldet = false;
+  try { fremd.contentData(unlesbar, true); } catch (_) { gemeldet = true; }
+  gleich('nicht lesbarer Seiteninhalt', [fremd.contentData(unlesbar).length, gemeldet], [0, true]);
+
+  // schon ergänzte Datei ohne die Krankheitstage: nichts überschreiben, sagen, was zu tun ist
+  const ohneTage = rechne('pinneberg', 'abwesenheit_karl_viii.pdf', {}, rechne('pinneberg').ausgabe);
+  gleich('schon ergänzt, Liste kommt später', [ohneTage.nachweise[0].status, ohneTage.nachweise[0].fehlertext, ohneTage.ausgabe], ['fehler', 'Die Felder sind schon ausgefüllt (indirekt 7,90, gesamt 47,40) – nichts überschrieben. Zum Neuberechnen bitte die Datei aus Kilanka laden.', null]);
+
+  // Bericht und Liste in einer Datei
+  const eineDatei = verarbeite(daten('abwesenheit_im_bericht.pdf'), 'pinneberg');
+  gleich('Liste in derselben Datei wie der Bericht', [werte(eineDatei), eineDatei.entfernt, eineDatei.entfernteListen], [['46,50', '7,00', '9,30', '55,80', 'bereit'], [1, 3], [3]]);
+  gleich('gespeichert wird dann nur der Nachweis', new PDFFile(eineDatei.ausgabe).pageRefs().length, 1);
+
+  // Krankheitstag, an dem Stunden im Nachweis stehen (10.11. mit 2,50 Std.)
+  const segeberg = rechne('segeberg', 'abwesenheit_karl_konflikt.pdf');
+  gleich('Segeberg: Tag mit Stunden zählt nicht und fällt auf', [werte(segeberg), segeberg.nachweise[0].krankheit.konflikt.map((k) => [k.tag.mitWochentag, k.centi])], [['39,50', null, '2,80', '42,30', 'bereit'], [['Di 10.11.', 250]]]);
+  const pinneberg = rechne('pinneberg', 'abwesenheit_karl_konflikt.pdf');
+  gleich('Pinneberg: erlaubter Tag steht schon im Nachweis', [werte(pinneberg), pinneberg.nachweise[0].krankheit.konflikt.length, pinneberg.nachweise[0].krankheit.sgb], [['39,50', null, '7,90', '47,40', 'bereit'], 0, 'VIII']);
+  gleich('Liste eines anderen Kindes', [werte(rechne('pinneberg', 'abwesenheit_zwei_kinder.pdf')), rechne('pinneberg', 'abwesenheit_zwei_kinder.pdf').nachweise[0].liste], [['39,50', null, '7,90', '47,40', 'bereit'], 'fehlt']);
+  gleich('Kreis aus der Rechnung', [viii.nachweise[0].kreis, verarbeite(daten('23_bericht_rechnung.pdf'), 'segeberg').nachweise[0].kreis], ['pinneberg', null]);
+
+  // Kein normaler Mittwoch im Nachweis: nicht raten. Quelle: anderer Nachweis des Kindes oder von Hand
+  const maxime = daten('07_alt_nur_summe.pdf');
+  const mi = new Tag(2026, 10, 14);
+  const liste = (...tage) => [{ name: 'Begleitkind, Maxime', von: new Tag(2026, 10, 1), bis: new Tag(2026, 10, 31), eintraege: tage.map((t) => ({ von: t, bis: t, grund: 'Krank SGB VIII', kommentar: '' })) }];
+  const oktober = (opt, ...tage) => verarbeite(maxime, 'pinneberg', { abwesenheiten: liste(mi, ...tage), ...opt }).nachweise[0];
+  const offen = oktober({});
+  gleich('Stunden unbekannt: Tag bleibt offen', [offen.krankText, offen.gesamtText, offen.krankheit.offen.map((k) => k.tag.mitWochentag)], [null, '37,00', ['Mi 14.10.']]);
+  const vonHand = oktober({ krankStunden: stundenMerken([], 'Begleitkind, Maxime', mi, 450) });
+  gleich('Stunden von Hand', [vonHand.direktText, vonHand.krankText, vonHand.indirektText, vonHand.gesamtText, vonHand.krankheit.offen.length], ['35,33', '4,50', '7,07', '42,40', 0]);
+  const vergleich = [{ name: 'Begleitkind, Maxime', eintraege: [{ tag: new Tag(2026, 11, 4), stunden: 500, minuten: 300, inhalt: 'Schulbegleitung', bemerkung: '' }] }, { name: 'Kind, Karl', eintraege: [{ tag: mi, stunden: 900, minuten: 540, inhalt: 'Schulbegleitung', bemerkung: '' }] }];
+  const ausNovember = oktober({ vergleich });
+  gleich('Stunden aus einem anderen Nachweis des Kindes', [ausNovember.krankText, ausNovember.krankheit.tage[0].wie.mitWochentag], ['5,00', 'Mi 04.11.']);
+  const null0 = oktober({ krankStunden: stundenMerken([], 'Begleitkind, Maxime', mi, 0) }, new Tag(2026, 10, 15), new Tag(2026, 10, 16), new Tag(2026, 10, 19));
+  gleich('0 Std. = keine Schulbegleitung an dem Tag, nächster rückt nach', null0.krankheit.tage.filter((k) => k.zaehlt).map((k) => k.tag.mitWochentag), ['Do 15.10.', 'Fr 16.10.']);
 }
 
 // Auswertung als PDF: lesbar, alle Angaben als Text enthalten, Schriften eingebettet und gueltig

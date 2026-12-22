@@ -126,6 +126,74 @@ def kurz(name, n, start=3):
     return nachweis(name, "Fachkraft, Ole", "01.09.2026 - 30.09.2026", "80,00", rows)
 
 
+def mehrere_fachkraefte(monat, feld, namen):
+    """Im Kopf stehen mehrere Fachkraefte (z. B. auch ehemalige). feld: so wie es im Nachweis steht"""
+    ende = {10: 31, 11: 30}[monat]
+    rows = [row(datetime.date(2026, monat, t), "08:00", "13:00") for t in range(2, 14)
+            if datetime.date(2026, monat, t).weekday() < 5]
+    n = nachweis("Kind, Klara", feld, f"01.{monat}.2026 - {ende}.{monat}.2026", "150,00", rows)
+    n["_expect"].update({"fachkraft": None, "fachkraefte": namen})
+    return n
+
+
+def krank_november():
+    """Kind, Karl: fehlt an mehreren Tagen (siehe LISTEN); feste Zeiten je Wochentag, dazu zwei Abweichungen"""
+    zeiten = {0: "11:00", 1: "10:30", 2: "11:00", 3: "11:30", 4: "10:00"}
+    fehlt = (5, 12, 13, 16, 20, 25)
+    rows = []
+    for t in range(1, 31):
+        d = datetime.date(2026, 11, t)
+        if d.weekday() > 4 or t in fehlt:
+            continue
+        if t == 19:
+            rows.append(row(d, "08:00", "09:30", inhalt="Schulbegleitung - Abweichende Zeit"))
+        elif t == 6:
+            rows.append(row(d, "08:00", "09:30", bem="SB Termin ab 9:30 Uhr"))
+        else:
+            rows.append(row(d, "08:00", zeiten[d.weekday()]))
+    return nachweis("Kind, Karl", "Schulbegleiter, Max", "01.11.2026 - 30.11.2026", "150,00", rows)
+
+
+# Abwesenheitslisten: Datei -> Listen (Name, Zeitraum, Zeilen Von/Bis/Tage/Grund/Kommentar)
+def liste(name, *zeilen, zeitraum="01.11.2026 bis 30.11.2026"):
+    return {"name": name, "zeitraum": zeitraum, "zeilen": [list(z) + [""] * (5 - len(z)) for z in zeilen]}
+
+
+LISTEN = {
+    "abwesenheit_karl_viii": [liste(
+        "Kind, Karl",
+        ("05.11.2026", "05.11.2026", "1", "Krank SGB VIII"),
+        ("12.11.2026", "16.11.2026", "5", "Krank"),
+        ("20.11.2026", "20.11.2026", "1", "Urlaub"),
+        ("25.11.2026", "25.11.2026", "1", "Krank", "Mutter hat morgens in der Schule angerufen, die Schulbegleitung war schon auf dem Weg und wurde nach Hause geschickt"),
+    )],
+    "abwesenheit_karl_ix": [liste(
+        "Kind, Karl",
+        ("05.11.2026", "05.11.2026", "1", "Krank SGB IX"),
+        ("12.11.2026", "16.11.2026", "5", "Krank SGB IX"),
+        ("25.11.2026", "25.11.2026", "1", "Krank SGB IX"),
+    )],
+    # an einem Krankheitstag (10.11.) stehen Stunden im Nachweis
+    "abwesenheit_karl_konflikt": [liste("Kind, Karl", ("10.11.2026", "10.11.2026", "1", "Krank"))],
+    # kein normaler Mittwoch im Nachweis (07_alt_nur_summe): Stunden muessen eingetragen werden
+    "abwesenheit_maxime_okt": [liste("Begleitkind, Maxime", ("14.10.2026", "14.10.2026", "1", "Krank SGB VIII"), zeitraum="01.10.2026 bis 31.10.2026")],
+    # mehrere Kinder in einer Datei, eins davon ohne Fehltage
+    "abwesenheit_zwei_kinder": [liste("Kind, Klara", zeitraum="01.10.2026 bis 31.10.2026"), liste("Kind, Emil", ("03.09.2026", "04.09.2026", "2", "Krank"), zeitraum="01.09.2026 bis 30.09.2026")],
+}
+
+
+def compile_liste(name, listen):
+    dpath = os.path.join(HERE, f"data_{name}.json")
+    with open(dpath, "w") as f:
+        json.dump({"listen": listen}, f, ensure_ascii=False, indent=1)
+    code = (
+        "import typst;"
+        f"typst.compile({os.path.join(HERE,'abwesenheiten.typ')!r}, output={os.path.join(OUT, name + '.pdf')!r}, root={HERE!r},"
+        f" font_paths=[{os.path.join(HERE,'fonts')!r}], ignore_system_fonts=True, sys_inputs={{'data': {os.path.basename(dpath)!r}}})"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 CASES = {
     "01_muster_sept": ("muster", [september_muster()]),
     "02_summe_okt": ("summe", [oktober_real()]),
@@ -211,8 +279,18 @@ if __name__ == "__main__":
     CASES["24_bericht_sammel"] = ("alt", [september_muster(), kurz("Kind, Emil", 9)],
                                   {**bericht, "_erwartet": {"entfernt": [1, 3], "unterschriften": ["eingefuegt", "fehlt"]}})
     CASES["25_unterschrift_vorhanden"] = ("alt", [oktober_real()], {"linie": "flaeche", "_erwartet": {"unterschriften": ["vorhanden"]}})
+    # mehrere Fachkraefte im Feld „Betreuende Fachkraft“: je Zeile ein Name bzw. durchlaufend mit Umbruch
+    drei = ["Muster, Anna", "Beispiel, Jonas", "Schulbegleiter, Max"]
+    auswahl_offen = {**bericht, "_erwartet": {"entfernt": [1], "unterschriften": ["auswahl"]}}
+    CASES["26_mehrere_zeilen"] = ("alt", [mehrere_fachkraefte(10, "\n".join(drei), drei)], auswahl_offen)
+    CASES["27_mehrere_komma"] = ("alt", [mehrere_fachkraefte(11, ", ".join(drei), drei)], auswahl_offen)
+    # Kind an mehreren Tagen krank (dazu die Abwesenheitslisten)
+    CASES["28_krank"] = ("alt", [krank_november()], {**bericht, "kreis": "Pinneberg", "_erwartet": {"entfernt": [1], "unterschriften": ["eingefuegt"]}})
     # nur bestimmte Faelle erzeugen: python3 gen.py 23_ 24_
     auswahl = sys.argv[1:]
+    for name, listen in LISTEN.items():
+        if not auswahl or any(name.startswith(a) for a in auswahl):
+            compile_liste(name, listen)
     if auswahl:
         CASES = {k: v for k, v in CASES.items() if any(k.startswith(a) for a in auswahl)}
     exp_pfad = os.path.join(OUT, "expected.json")

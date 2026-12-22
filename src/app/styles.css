@@ -173,8 +173,10 @@ button { font: inherit; color: inherit; }
 }
 .zeile:hover { background: var(--hover); }
 .zeile[aria-selected="true"] { background: var(--auswahl); }
-.zeile .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.zeile .info { color: var(--leise); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zeile .name, .nur-liste .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zeile .info, .nur-liste .info { color: var(--leise); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nur-liste { padding: 9px 16px; border-bottom: 1px solid var(--linie); }
+.nur-liste .name { color: var(--leise); }
 .zeile .meldung { font-size: 12px; color: var(--leise); }
 .zeile .meldung.fehler, .detail-kopf .fehler { color: var(--fehler); }
 .zahl { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -199,11 +201,22 @@ button { font: inherit; color: inherit; }
 .rechnung td.zahl { padding-left: 16px; }
 .rechnung .leise { font-size: 12px; }
 .ma-detail .notiz { margin-top: 8px; font-size: 12px; }
-.detail-kopf { padding: 10px 16px; border-bottom: 1px solid var(--linie); }
+.detail-kopf { flex: none; max-height: 60%; overflow-y: auto; padding: 10px 16px; border-bottom: 1px solid var(--linie); }
 .detail-kopf p { margin: 0; }
 .detail-kopf .titel { font-weight: 600; font-size: 14px; }
 .detail-kopf .leise { color: var(--leise); }
 .detail-kopf .werte { margin-top: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.angaben { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 3px 16px; margin: 8px 0 0; }
+.angaben dt { color: var(--leise); }
+.angaben dd { margin: 0; overflow-wrap: anywhere; }
+.angaben label.leise, .angaben label.fehler { margin-left: 10px; }
+.detail-kopf select, .detail-kopf input {
+  font: inherit; color: inherit; background: var(--knopf); max-width: 100%;
+  border: 1px solid var(--knopf-rand); border-radius: 6px; padding: 3px 8px;
+}
+.detail-kopf .fehlt { border-color: var(--fehler); }
+.krank-tage { display: grid; grid-template-columns: auto 58px minmax(0, 1fr); align-items: baseline; gap: 4px 10px; margin: 3px 0; }
+.krank-tage input { text-align: right; font-variant-numeric: tabular-nums; }
 .vorschau { position: relative; flex: 1; overflow: auto; background: var(--vorschau); padding: 16px; }
 .vorschau .seite { position: relative; margin: 0 auto 16px; background: #fff; border: 1px solid var(--linie); }
 .vorschau canvas { display: block; }
@@ -214,7 +227,11 @@ button { font: inherit; color: inherit; }
   display: flex; align-items: center; gap: 12px;
   padding: 10px 16px; border-top: 1px solid var(--linie); background: var(--hg-leiste);
 }
-.status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stand { flex: 1; min-width: 0; display: flex; gap: 14px; }
+.stand .link { flex: none; }
+.status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status:empty { display: none; }
+.link.fehler { color: var(--fehler); }
 .status.fehler { color: var(--fehler); }
 .version { color: var(--leise); font-size: 12px; white-space: nowrap; }
 
@@ -231,8 +248,7 @@ button { font: inherit; color: inherit; }
   .regel, .version, .beschriftung { display: none; }
   .leer-arten { grid-template-columns: minmax(0, 1fr); }
   .fuss { flex-wrap: wrap; }
-  .status { flex: 1 1 100%; }
-  .status:empty { display: none; }
+  .stand { flex: 1 1 100%; }
   #btn-leeren { margin-left: auto; }
 }
 

@@ -575,7 +575,8 @@ export class PDFFile {
     return this.dictionary(this.inherited(page, 'Resources')) || new PDict();
   }
 
-  contentData(page) {
+  /** Seiteninhalt (alle Teile hintereinander); nicht lesbare Teile fehlen, mit `streng` gibt es dafuer einen Fehler */
+  contentData(page, streng = false) {
     const c = page.get('Contents');
     if (!c) return new Uint8Array(0);
     let items = [c];
@@ -590,7 +591,9 @@ export class PDFFile {
         const d = this.decode(s);
         parts.push(d);
         total += d.length + 1;
-      } catch (_) { /* ignorieren */ }
+      } catch (e) {
+        if (streng) throw e;
+      }
     }
     const out = new Uint8Array(total);
     let o = 0;

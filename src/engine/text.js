@@ -1,5 +1,5 @@
 // Textextraktion: Schriften (ToUnicode, Breiten), Inhaltsstream-Interpreter und Zeilenbildung.
-import { Lexer, PDict, PName, PRef, PStream, PString, nameOf, intOf, isWhite, isDelim } from './core.js';
+import { Lexer, PDict, PName, PRef, PStream, PString, ByteWriter, formatNumber, nameOf, intOf, isWhite, isDelim } from './core.js';
 
 // ---------------------------------------------------------------- Kodierungen
 
@@ -316,16 +316,22 @@ export class TextExtractor {
     return this.seite(pageRef).glyphs;
   }
 
+  /** Text aus einem Seiteninhalt */
+  glyphenAus(content, resources) {
+    const out = [];
+    this.run(content, resources, this.initialState(), 0, out);
+    return out;
+  }
+
   /** Text und Grafik (Linien, Flaechen, Bilder) einer Seite in PDF-Koordinaten */
   seite(pageRef) {
     const page = this.file.dictionary(pageRef);
     if (!page) return { glyphs: [], grafik: [], mediaBox: [0, 0, 595, 842] };
     const res = this.file.pageResources(page);
     const content = this.file.contentData(page);
-    const out = [];
     const grafik = [];
     this.grafik = grafik;
-    this.run(content, res, this.initialState(), 0, out);
+    const out = this.glyphenAus(content, res);
     this.grafik = null;
     const mb = this.file.resolve(this.file.inherited(page, 'MediaBox'));
     const mediaBox = Array.isArray(mb) && mb.length === 4 ? mb.map((v) => (typeof v === 'number' ? v : 0)) : [0, 0, 595, 842];
@@ -364,6 +370,13 @@ export class TextExtractor {
       const v = ops.slice(-6).map((x) => (typeof x === 'number' ? x : 0));
       return v;
     };
+    // Textanweisung, aus der die Zeichen kommen: Stelle im Seiteninhalt, Zahl der Zeichen, Vorschub (siehe ohneText)
+    let anfang = 0;
+    let quelle = null;
+    const vorruecken = (tx) => {
+      tm = mul(translate(tx, 0), tm);
+      if (quelle) quelle.vorschub += tx;
+    };
     const show = (bytes) => {
       const font = gs.font;
       if (!font) return;
@@ -380,9 +393,10 @@ export class TextExtractor {
         const size = Math.sqrt(trm[2] * trm[2] + trm[3] * trm[3]);
         out.push({
           text: font.unicode(code), x: x0, y: y0, x2: x1, size,
-          fontResName: gs.fontResName, fontRef: font.ref, fontBaseName: font.baseFont, fontIsBold: font.isBoldLike, code,
+          fontResName: gs.fontResName, fontRef: font.ref, fontBaseName: font.baseFont, fontIsBold: font.isBoldLike, code, quelle,
         });
-        tm = nextTm;
+        if (quelle) quelle.zeichen++;
+        vorruecken(tx);
       }
     };
     const nextLine = () => {
@@ -417,6 +431,7 @@ export class TextExtractor {
     };
 
     for (;;) {
+      if (!ops.length) anfang = lx.p;
       let tok;
       try { tok = lx.next(); } catch (_) { break; }
       if (tok.t === 'eof') return;
@@ -425,6 +440,7 @@ export class TextExtractor {
         if (op === 'true') { ops.push(true); continue; }
         if (op === 'false') { ops.push(false); continue; }
         if (op === 'null') { ops.push(null); continue; }
+        quelle = depth === 0 && (op === 'Tj' || op === 'TJ') ? { von: anfang, bis: lx.p, zeichen: 0, vorschub: 0, einheit: gs.fontSize * gs.hScale } : null;
         switch (op) {
           case 'q': stack.push({ ...gs }); break;
           case 'Q': if (stack.length) gs = stack.pop(); break;
@@ -461,7 +477,7 @@ export class TextExtractor {
             if (Array.isArray(arr)) {
               for (const el of arr) {
                 if (el instanceof PString) show(el.bytes);
-                else if (typeof el === 'number') tm = mul(translate((-el / 1000) * gs.fontSize * gs.hScale, 0), tm);
+                else if (typeof el === 'number') vorruecken((-el / 1000) * gs.fontSize * gs.hScale);
               }
             }
             break;
@@ -520,6 +536,28 @@ export class TextExtractor {
       if (ops.length > 64) ops = ops.slice(-64);
     }
   }
+}
+
+/** steht der Text allein in seinen Textanweisungen, kann er also entfernt werden, ohne anderen Text mitzunehmen? */
+export const entfernbar = (run) => [...run.quellen].every(([q, zeichen]) => q && q.zeichen === zeichen && q.einheit > 0);
+
+/**
+ * Seiteninhalt ohne diese Texte. An ihrer Stelle bleibt nur der Vorschub, damit nachfolgender Text nicht verrutscht.
+ * @param {Uint8Array} content Inhalt, aus dem die Texte gelesen wurden
+ * @param {object[]} runs
+ * @returns {Uint8Array|null} null, wenn ein Text nicht allein in seiner Anweisung steht
+ */
+export function ohneText(content, runs) {
+  if (!runs.every(entfernbar)) return null;
+  const w = new ByteWriter();
+  let p = 0;
+  for (const q of runs.flatMap((r) => [...r.quellen.keys()]).sort((a, b) => a.von - b.von)) {
+    w.bytes(content.subarray(p, q.von));
+    w.str(` [${formatNumber((-1000 * q.vorschub) / q.einheit)}] TJ`);
+    p = q.bis;
+  }
+  w.bytes(content.subarray(p));
+  return w.result();
 }
 
 function skipInlineImage(lx) {
@@ -584,10 +622,12 @@ export function layoutLines(glyphs, page) {
       }
       text = text.split(' ').filter(Boolean).join(' ');
       const f = cur[firstIdx];
+      const quellen = new Map(); // Textanweisung -> Zahl der Zeichen dieses Textes
+      for (const g of cur) quellen.set(g.quelle, (quellen.get(g.quelle) || 0) + 1);
       runs.push({
         text, minX: f.x, maxX: cur[lastIdx].x2, y: f.y, size: f.size, page,
         fontResName: f.fontResName, fontRef: f.fontRef, fontBaseName: f.fontBaseName, fontIsBold: f.fontIsBold,
-        normalized: normalize(text),
+        normalized: normalize(text), quellen,
       });
       cur = [];
       spaceBefore = [];

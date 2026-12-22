@@ -45,6 +45,12 @@ const DATEIEN = {
   'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Unterschrift_Ole_Fachkraft_Scan.jpg': b64('unterschrift_foto.jpg'),
   'C:\\Users\\Moritz\\Desktop\\Unterschriften\\Scan.png': b64('unterschrift_schulbegleiter_max.png'),
   'C:\\Users\\Moritz\\Desktop\\Bericht_Sammel.pdf': b64('24_bericht_sammel.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Klara_Oktober.pdf': b64('26_mehrere_zeilen.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Klara_November.pdf': b64('27_mehrere_komma.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Karl_Bericht.pdf': b64('28_krank.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Karl_Abwesenheiten.pdf': b64('abwesenheit_karl_viii.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Karl_Konflikt.pdf': b64('abwesenheit_karl_konflikt.pdf'),
+  'C:\\Users\\Moritz\\Desktop\\Maxime_Abwesenheiten.pdf': b64('abwesenheit_maxime_okt.pdf'),
 };
 const ORDNER = { 'C:\\Users\\Moritz\\Downloads\\Kilanka': ['C:\\Users\\Moritz\\Downloads\\Kilanka\\A.pdf', 'C:\\Users\\Moritz\\Downloads\\Kilanka\\B.pdf'] };
 
@@ -72,7 +78,10 @@ function mock({ dateien, ordner }) {
         }
         if (cmd === 'vorhandene_dateien') return args.namen.filter((n) => (m.vorhanden || []).includes(n));
         if (cmd === 'im_ordner_zeigen') { m.gezeigt = args.pfad; return null; }
-        if (cmd === 'unterschriften_laden') return m.unterschriftenDatei || '';
+        if (cmd === 'unterschriften_laden') {
+          if (m.ladeFehler) { m.ladeFehler--; throw 'Datei ist gesperrt'; }
+          return m.unterschriftenDatei || '';
+        }
         if (cmd === 'unterschriften_speichern') { m.unterschriftenDatei = args.inhalt; return null; }
         throw new Error('unbekannter Befehl ' + cmd);
       },
@@ -173,7 +182,7 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     await page.waitForTimeout(1200);
     await page.screenshot({ path: path.join(OUT, `${schema}-5-fehler.png`) });
     const fk = await page.textContent('#detail-kopf');
-    pruefe(fk.includes('Unter der Tabelle ist kein Platz') && fk.includes('Indirekt 4,80 Std. · Gesamt 140,55 Std.'), 'Detail nennt Grund und Werte zum Eintragen von Hand');
+    pruefe(fk.includes('Unter der Tabelle ist kein Platz') && fk.includes('+ Indirekt 4,80 = Gesamt 140,55 Std.'), 'Detail nennt Grund und Werte zum Eintragen von Hand');
 
     // Speichern: mehrere Dateien -> Ordner waehlen
     const vorher = await page.textContent('#btn-speichern');
@@ -459,12 +468,12 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     zx = await zeilen(page);
     pruefe(zx.length === 2 && zx[0].startsWith('Begleitkind, Maxime') && zx[1].startsWith('Kind, Emil'), 'zwei Nachweise, keine Zeile für die Rechnungen: ' + zx.join(' / '));
     let detail = await page.textContent('#detail-kopf');
-    pruefe(detail.includes('2 Rechnungsseiten werden weggelassen') && detail.includes('Unterschrift eingefügt: Schulbegleiter Max'), 'Detail: Rechnung weg, Unterschrift eingefügt');
+    pruefe(detail.includes('Rechnung (2 Seiten)') && detail.includes('eingefügt (Schulbegleiter Max)'), 'Detail: Rechnung weg, Unterschrift eingefügt');
     await page.waitForTimeout(1500);
     await page.screenshot({ path: path.join(OUT, `${schema}-12-bericht.png`) });
     await page.click('.zeile >> nth=1');
     detail = await page.textContent('#detail-kopf');
-    pruefe(detail.includes('Unterschrift eingefügt: Ole Fachkraft'), 'zweiter Nachweis: Unterschrift aus dem Foto (Dateiname mit weiteren Wörtern)');
+    pruefe(detail.includes('eingefügt (Ole Fachkraft)'), 'zweiter Nachweis: Unterschrift aus dem Foto (Dateiname mit weiteren Wörtern)');
     await page.click('#tab-unterschriften');
     const infoU = await page.$$eval('.u-zeile .info', (xs) => xs.map((x) => x.textContent));
     pruefe(infoU.join('|') === 'eingesetzt bei Fachkraft, Ole (1 Nachweis)|eingesetzt bei Schulbegleiter, Max (1 Nachweis)', 'Reiter zeigt, bei wem die Unterschrift eingesetzt ist: ' + infoU.join(' / '));
@@ -495,7 +504,7 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     await page.click('#tab-nachweise');
     await page.click('.zeile >> nth=1');
     detail = await page.textContent('#detail-kopf');
-    pruefe(detail.includes('Keine Unterschrift für Fachkraft, Ole hinterlegt') && (await page.textContent('#status')).includes('1 ohne hinterlegte Unterschrift'), 'fehlende Unterschrift wird genannt');
+    pruefe(detail.includes('keine für Fachkraft, Ole hinterlegt') && (await page.textContent('#status')).includes('1 ohne Unterschrift') && (await zeilen(page))[1].includes('Unterschrift fehlt'), 'fehlende Unterschrift wird genannt');
     zx = await zeilen(page);
     pruefe(!zx.some((z) => z.includes('Gespeichert')) && !(await page.isDisabled('#btn-speichern')), 'geänderte Datei kann wieder gespeichert werden');
     // neu starten: Unterschriften kommen aus der Datei
@@ -507,6 +516,221 @@ const zeilen = (page) => page.$$eval('.zeile', (zs) => zs.map((z) => z.innerText
     await page2.waitForTimeout(800);
     pruefe((await page2.textContent('#anz-unterschriften')) === '1', 'nach dem Neustart: Unterschrift wieder da');
     await page2.close();
+    await page.click('#btn-leeren');
+
+    // mehrere Fachkräfte im Nachweis (z. B. auch ehemalige): auswählen, wer betreut hat
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Klara_Oktober.pdf']);
+    await page.waitForTimeout(1500);
+    zx = await zeilen(page);
+    detail = await page.textContent('#detail-kopf');
+    pruefe(zx[0].includes('Fachkraft auswählen') && detail.includes('Wer hat betreut?') && detail.includes('kommt nach der Auswahl der Fachkraft'), 'mehrere Fachkräfte: App fragt, keine Unterschrift: ' + zx[0]);
+    pruefe((await page.$$eval('#fachkraft-wahl option', (os) => os.map((o) => o.textContent))).join('|') === 'Bitte auswählen|Muster, Anna|Beispiel, Jonas|Schulbegleiter, Max', 'alle Namen aus dem Nachweis zur Auswahl');
+    pruefe((await page.textContent('#btn-offen')) === '1 noch offen' && await page.isVisible('#btn-offen') && await page.isDisabled('#btn-speichern'), 'fehlende Auswahl: noch offen, erst danach speichern');
+    await page.screenshot({ path: path.join(OUT, `${schema}-13-auswahl-offen.png`) });
+    // Stundenkonto: für niemanden gezählt, Hinweis führt zurück zur Auswahl
+    await page.click('#tab-stundenkonto');
+    await page.waitForTimeout(200);
+    pruefe((await zeilen(page)).length === 0 && (await page.textContent('#liste')).includes('fehlt hier noch'), 'Stundenkonto ohne Auswahl: nicht zugeordnet, mit Hinweis');
+    await page.screenshot({ path: path.join(OUT, `${schema}-14-stundenkonto-offen.png`) });
+    await page.click('#liste .link');
+    await page.waitForTimeout(300);
+    pruefe((await page.getAttribute('#tab-nachweise', 'aria-selected')) === 'true' && (await page.evaluate(() => document.activeElement.id)) === 'fachkraft-wahl', 'Hinweis öffnet die Auswahl');
+    // auswählen: Unterschrift dieser Person, Stunden für sie, auf dem Rechner gemerkt (ohne den Namen des Kindes)
+    await page.selectOption('#fachkraft-wahl', 'Schulbegleiter, Max');
+    await page.waitForTimeout(1500);
+    zx = await zeilen(page);
+    detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('eingefügt (Schulbegleiter Max)') && zx[0].includes('Fachkraft: Schulbegleiter, Max') && (await page.textContent('#status')) === '1 Nachweis bereit' && await page.isHidden('#btn-offen'), 'nach der Auswahl: Unterschrift eingefügt: ' + zx[0]);
+    m = await page.evaluate(() => window.__mock);
+    pruefe(JSON.parse(m.unterschriftenDatei).fachkraefte.length === 1 && JSON.parse(m.unterschriftenDatei).unterschriften.length === 1 && !/klara/i.test(m.unterschriftenDatei), 'Auswahl gespeichert, Name des Kindes nicht');
+    await page.screenshot({ path: path.join(OUT, `${schema}-15-ausgewaehlt.png`) });
+    await page.click('#tab-stundenkonto');
+    pruefe((await zeilen(page)).join() === 'Schulbegleiter, Max | Oktober 2026 · aus dem Leistungsnachweis | 1,60', 'Stundenkonto: Stunden für die ausgewählte Person');
+    // Folgemonat: Auswahl übernommen und so gekennzeichnet; Wechsel gilt erst ab diesem Monat
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Klara_November.pdf']);
+    await page.waitForTimeout(1500);
+    detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('Auswahl aus Oktober 2026 übernommen') && (await page.inputValue('#fachkraft-wahl')) === 'Schulbegleiter, Max' && detail.includes('eingefügt (Schulbegleiter Max)'), 'Folgemonat: Auswahl übernommen und genannt');
+    await page.screenshot({ path: path.join(OUT, `${schema}-16-uebernommen.png`) });
+    await page.selectOption('#fachkraft-wahl', 'Muster, Anna');
+    await page.waitForTimeout(500);
+    zx = await zeilen(page);
+    detail = await page.textContent('#detail-kopf');
+    pruefe(detail.includes('keine für Muster, Anna hinterlegt') && zx[0].includes('Fachkraft: Schulbegleiter, Max') && zx[1].includes('Fachkraft: Muster, Anna'), 'Wechsel im November, Oktober bleibt: ' + zx.join(' / '));
+    // nach dem Neustart gilt die Auswahl noch
+    const dateiW = (await page.evaluate(() => window.__mock)).unterschriftenDatei;
+    const page3 = await ctx.newPage();
+    await page3.addInitScript(mock, { dateien: DATEIEN, ordner: ORDNER });
+    await page3.addInitScript((t) => { window.__mock.unterschriftenDatei = t; }, dateiW);
+    await page3.goto('http://localhost:8766/');
+    await page3.waitForTimeout(800);
+    await ablegen(page3, ['C:\\Users\\Moritz\\Desktop\\Klara_Oktober.pdf', 'C:\\Users\\Moritz\\Desktop\\Klara_November.pdf']);
+    await page3.waitForTimeout(1500);
+    zx = await zeilen(page3);
+    pruefe(zx[0].includes('Fachkraft: Schulbegleiter, Max') && zx[1].includes('Fachkraft: Muster, Anna'), 'nach dem Neustart: Auswahl noch da');
+    await page3.close();
+    // Datei beim Start nicht lesbar: beim Speichern der Auswahl gehen die hinterlegten Unterschriften nicht verloren
+    for (const [ladeFehler, was] of [[1, 'einmal'], [99, 'immer']]) {
+      const page4 = await ctx.newPage();
+      await page4.addInitScript(mock, { dateien: DATEIEN, ordner: ORDNER });
+      await page4.addInitScript(([t, f]) => { window.__mock.unterschriftenDatei = t; window.__mock.ladeFehler = f; }, [dateiW, ladeFehler]);
+      await page4.goto('http://localhost:8766/');
+      await page4.waitForTimeout(800);
+      await ablegen(page4, ['C:\\Users\\Moritz\\Desktop\\Klara_Oktober.pdf']);
+      await page4.waitForTimeout(1000);
+      await page4.selectOption('#fachkraft-wahl', 'Beispiel, Jonas');
+      await page4.waitForTimeout(600);
+      const nachher = JSON.parse((await page4.evaluate(() => window.__mock)).unterschriftenDatei);
+      const statusW = await page4.textContent('#status');
+      pruefe(nachher.unterschriften.length === 1 && (ladeFehler === 1
+        ? nachher.fachkraefte.some((e) => e.name === 'Beispiel, Jonas') && (await page4.textContent('#anz-unterschriften')) === '1'
+        : statusW === 'Die Auswahl konnte nicht gespeichert werden (Datei ist gesperrt).'), `Datei beim Start ${was} nicht lesbar: Unterschriften bleiben erhalten (${statusW})`);
+      await page4.close();
+    }
+    // schmales Fenster: Auswahl bricht um, nichts läuft über
+    for (const breite of [820, 620]) {
+      await page.setViewportSize({ width: breite, height: 700 });
+      await page.waitForTimeout(500);
+      const rand = await page.evaluate(() => document.getElementById('fachkraft-wahl').getBoundingClientRect().right - document.getElementById('detail-kopf').getBoundingClientRect().right);
+      pruefe(rand <= -8 && await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `Auswahl passt bei ${breite} px`);
+      await page.screenshot({ path: path.join(OUT, `${schema}-17-auswahl-${breite}.png`) });
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.click('#tab-nachweise');
+    await page.click('#btn-leeren');
+
+    // Kind krank: Bericht und Abwesenheitsliste. Erst fällt der falsche Standort auf, dann die fehlende Liste
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Karl_Bericht.pdf']);
+    await page.waitForTimeout(1200);
+    zx = await zeilen(page);
+    pruefe(zx[0].includes('Rechnung geht an Kreis Pinneberg') && (await page.textContent('#btn-offen')) === '1 noch offen' && !(await page.isDisabled('#btn-speichern')), 'falscher Standort fällt auf: ' + zx[0]);
+    await page.click('#detail-kopf .link');
+    await page.waitForTimeout(900);
+    zx = await zeilen(page);
+    pruefe((await page.getAttribute('#st-pinneberg', 'aria-checked')) === 'true' && zx[0].includes('7,90') && zx[0].includes('Abwesenheitsliste fehlt') && !zx[0].includes('Kreis') && (await page.textContent('#status')) === '1 Nachweis bereit · 1 ohne Abwesenheitsliste', 'Standort umgestellt, fehlende Liste genannt: ' + zx[0]);
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Karl_Abwesenheiten.pdf']);
+    await page.waitForTimeout(1500);
+    zx = await zeilen(page);
+    detail = await page.innerText('#detail-kopf');
+    pruefe(zx.length === 1 && zx[0].includes('Kind krank: 05.11., 12.11. (7,00 Std.) | 46,50 | 9,30 | 55,80') && (await page.textContent('#status')) === '1 Abwesenheitsliste zugeordnet.', 'Abwesenheitsliste zugeordnet: ' + zx[0]);
+    pruefe(detail.includes('Direkt 46,50 + Indirekt 9,30 = Gesamt 55,80 Std.') && detail.includes('39,50 + 7,00 Kind krank = 46,50 Std.') && detail.includes('wie Do 26.11.') && detail.includes('nicht abrechenbar: 13.11., 16.11., 25.11.') && detail.includes('SGB VIII'), 'Detail erklärt die Krankheitstage');
+    pruefe((await page.$$eval('#detail-kopf input', (xs) => xs.map((x) => x.value))).join('|') === '3,50|3,50', 'Stunden der zwei Tage vorausgefüllt');
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: path.join(OUT, `${schema}-18-krank.png`) });
+    // kleines Fenster: Angaben scrollen, die Vorschau bleibt sichtbar
+    await page.setViewportSize({ width: 900, height: 520 });
+    await page.waitForTimeout(500);
+    const hoehen = await page.evaluate(() => ['detail-kopf', 'vorschau'].map((x) => document.getElementById(x).clientHeight));
+    pruefe(hoehen[1] >= 100 && hoehen[0] >= 150, `kleines Fenster: Angaben ${hoehen[0]} px, Vorschau ${hoehen[1]} px`);
+    await page.screenshot({ path: path.join(OUT, `${schema}-18b-krank-klein.png`) });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Stunden ändern, ungültige Eingabe, wieder automatisch
+    await page.fill('#krank-2026-11-05', '4');
+    await page.press('#krank-2026-11-05', 'Tab');
+    await page.waitForTimeout(500);
+    pruefe((await page.innerText('#detail-kopf')).includes('Direkt 47,00 + Indirekt 9,40 = Gesamt 56,40') && (await page.evaluate(() => document.activeElement.id)) === 'krank-2026-11-12', 'Stunden geändert, Tab springt zum nächsten Feld');
+    m = await page.evaluate(() => window.__mock);
+    pruefe(JSON.parse(m.unterschriftenDatei).krankStunden.length === 1 && !/karl/i.test(m.unterschriftenDatei), 'eingetragene Stunden gespeichert, Name des Kindes nicht');
+    await page.fill('#krank-2026-11-05', 'fünf');
+    await page.press('#krank-2026-11-05', 'Enter');
+    await page.waitForTimeout(300);
+    pruefe((await page.inputValue('#krank-2026-11-05')) === '4,00' && (await page.textContent('#status')).includes('als Zahl'), 'ungültige Eingabe abgewiesen: ' + (await page.textContent('#status')));
+    await page.fill('#krank-2026-11-05', '');
+    await page.press('#krank-2026-11-05', 'Enter');
+    await page.waitForTimeout(500);
+    pruefe((await page.inputValue('#krank-2026-11-05')) === '3,50', 'leeres Feld: wieder automatisch');
+    // 0 Std. am 05.11.: der 13.11. rückt nach. Eingabe zurück und gleich ins (dann verschwindende) Feld geklickt
+    await page.fill('#krank-2026-11-05', '0');
+    await page.press('#krank-2026-11-05', 'Enter');
+    await page.waitForTimeout(500);
+    pruefe((await page.$$eval('#detail-kopf input', (xs) => xs.map((x) => `${x.id} ${x.value}`))).join('|') === 'krank-2026-11-05 0,00|krank-2026-11-12 3,50|krank-2026-11-13 2,00', 'nach 0 Std. rückt der nächste Tag nach');
+    await page.fill('#krank-2026-11-05', '');
+    await page.click('#krank-2026-11-13', { delay: 120 });
+    await page.waitForTimeout(500);
+    m = await page.evaluate(() => window.__mock);
+    pruefe((await page.$$('#krank-2026-11-13')).length === 0 && JSON.parse(m.unterschriftenDatei).krankStunden.length === 0, 'Eingabe zurückgenommen und gespeichert, obwohl das angeklickte Feld weg ist');
+    // direkt nach der Eingabe auf „Speichern“ klicken: die neuen Stunden stehen in der Datei
+    await page.evaluate(() => { Object.assign(window.__mock, { speichernWahl: 'C:\\Users\\Moritz\\Desktop\\Karl_ergaenzt.pdf', geschrieben: [], datenMerken: true }); });
+    await page.fill('#krank-2026-11-05', '5');
+    await page.click('#btn-speichern', { delay: 120 });
+    await page.waitForTimeout(700);
+    m = await page.evaluate(() => window.__mock);
+    const { PDFFile: PF } = await import('../src/engine/file.js');
+    const { seitenDaten: SD } = await import('../src/engine/nachweis.js');
+    const textVon = (daten) => SD(new PF(Uint8Array.from(daten))).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' ')));
+    pruefe(m.geschrieben.length === 1 && textVon(m.geschrieben[0].daten).includes('Summe 48,00') && (await zeilen(page))[0].includes('Gespeichert'), 'Eingabe und Klick auf „Speichern“: neue Stunden gespeichert');
+    // nach der Eingabe eine andere Zeile anklicken: ein Klick genügt
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Nachweis_Oktober.pdf']);
+    await page.waitForTimeout(900);
+    await page.click('.zeile >> nth=0');
+    await page.fill('#krank-2026-11-05', '');
+    await page.click('.zeile >> nth=1', { delay: 120 });
+    await page.waitForTimeout(500);
+    zx = await zeilen(page);
+    pruefe((await page.getAttribute('.zeile >> nth=1', 'aria-selected')) === 'true' && zx[0].includes('12.11. (7,00 Std.)'), 'Eingabe und Klick auf die nächste Zeile: beides wirkt');
+    await page.click('#btn-leeren');
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Karl_Bericht.pdf', 'C:\\Users\\Moritz\\Desktop\\Karl_Abwesenheiten.pdf']);
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => { Object.assign(window.__mock, { geschrieben: [] }); });
+    await page.click('#btn-speichern');
+    await page.waitForTimeout(700);
+    m = await page.evaluate(() => window.__mock);
+    if (m.geschrieben[0] && m.geschrieben[0].daten) {
+      const { PDFFile } = await import('../src/engine/file.js');
+      const { seitenDaten } = await import('../src/engine/nachweis.js');
+      const text = seitenDaten(new PDFFile(Uint8Array.from(m.geschrieben[0].daten))).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' ')));
+      pruefe(text.includes('Summe 46,50') && text.includes('Gesamtstunden 55,80') && !text.some((t) => /krank|^Rechnung/i.test(t)), 'gespeichert: Summe angepasst, kein „Kind krank“, ohne Rechnung');
+    } else pruefe(false, 'Nachweis mit Krankheitstagen nicht gespeichert');
+    // Segeberg: keine Krankheitstage; Tag mit Stunden fällt auf
+    await page.click('#st-segeberg');
+    await page.waitForTimeout(700);
+    pruefe((await page.innerText('#detail-kopf')).includes('zählen in Segeberg nicht') && (await zeilen(page))[0].includes('42,50'), 'Segeberg: Krankheitstage zählen nicht');
+    await page.click('#btn-leeren');
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Karl_Konflikt.pdf', 'C:\\Users\\Moritz\\Desktop\\Karl_Bericht.pdf']);
+    await page.waitForTimeout(1200);
+    zx = await zeilen(page);
+    pruefe(zx[0].includes('Krank am Di 10.11., aber Stunden gebucht') && zx[0].includes('2,80'), 'Krankheitstag mit gebuchten Stunden fällt auf: ' + zx[0]);
+    await page.screenshot({ path: path.join(OUT, `${schema}-19-konflikt.png`) });
+    // kein normaler Mittwoch: Stunden eintragen; Liste ohne Nachweis steht unten
+    await page.click('#btn-leeren');
+    await page.click('#st-pinneberg');
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Maxime_Abwesenheiten.pdf']);
+    await page.waitForTimeout(900);
+    zx = await page.$$eval('.nur-liste', (zs) => zs.map((z) => z.innerText.replace(/\s*\n+\s*/g, ' | ')));
+    pruefe(zx.length === 1 && zx[0] === 'Begleitkind, Maxime | Abwesenheitsliste 01.10.2026 - 31.10.2026 | Leistungsnachweis dazu fehlt' && (await page.textContent('#status')) === 'Zur Abwesenheitsliste fehlt noch der Leistungsnachweis.' && await page.isHidden('#detail-kopf'), 'Liste ohne Nachweis: ' + zx.join() + ' / ' + (await page.textContent('#status')));
+    await page.screenshot({ path: path.join(OUT, `${schema}-20-nur-liste.png`) });
+    await ablegen(page, ['C:\\Users\\Moritz\\Desktop\\Nachweis_Oktober.pdf', 'C:\\Users\\Moritz\\Desktop\\Langer_Paul.pdf', 'C:\\Users\\Moritz\\Desktop\\Karl_Bericht.pdf']);
+    await page.waitForTimeout(1500);
+    zx = await zeilen(page);
+    pruefe(zx[0].includes('Stunden für Mi 14.10. eintragen') && (await page.$$('.nur-liste')).length === 0, 'fehlende Stunden genannt: ' + zx[0]);
+    pruefe((await page.textContent('#btn-offen')) === '2 noch offen' && (await page.textContent('#btn-speichern')) === 'Speichern …', 'gespeichert würde nur die fertige Datei: ' + (await page.textContent('#btn-speichern')));
+    await page.screenshot({ path: path.join(OUT, `${schema}-21-stunden-fehlen.png`) });
+    // „noch offen“ springt der Reihe nach zu den offenen Nachweisen, bei fehlenden Stunden gleich ins Feld
+    const gewaehlt = () => page.$eval('.zeile[aria-selected="true"]', (z) => z.innerText);
+    await page.click('#btn-offen');
+    const naechste = await gewaehlt();
+    await page.click('#btn-offen');
+    pruefe(naechste.includes('Langer, Paul') && (await gewaehlt()).includes('Nachweis_Oktober.pdf') && (await page.evaluate(() => document.activeElement.id)) === 'krank-2026-10-14', 'offene Nachweise der Reihe nach');
+    await page.keyboard.type('4:30');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(700);
+    zx = await zeilen(page);
+    pruefe(zx[0].includes('42,40') && !zx[0].includes('eintragen') && (await page.inputValue('#krank-2026-10-14')) === '4,50' && (await page.textContent('#btn-speichern')) === '2 Dateien speichern …', 'nach dem Eintragen fertig: ' + zx[0]);
+    // 0 = kein Schultag: das Feld bleibt, damit die Eingabe zurückgenommen werden kann
+    await page.fill('#krank-2026-10-14', '0');
+    await page.press('#krank-2026-10-14', 'Enter');
+    await page.waitForTimeout(500);
+    pruefe((await zeilen(page))[0].includes('37,00') && (await page.inputValue('#krank-2026-10-14')) === '0,00' && (await page.textContent('#btn-offen')) === '1 noch offen', '0 Stunden: Tag zählt nicht');
+    await page.fill('#krank-2026-10-14', '');
+    await page.press('#krank-2026-10-14', 'Enter');
+    await page.waitForTimeout(500);
+    pruefe((await page.textContent('#btn-offen')) === '2 noch offen', 'Eingabe zurückgenommen');
+    // Stunden aus einem anderen Monat des Kindes, sobald dieser Nachweis geladen ist
+    await ablegen(page, ['C:\\Users\\Moritz\\Downloads\\Kilanka\\A.pdf']);
+    await page.waitForTimeout(1200);
+    zx = await zeilen(page);
+    pruefe(zx[0].includes('Kind krank: 14.10. (5,25 Std.)') && !zx[0].includes('eintragen'), 'Stunden wie im Vormonat: ' + zx[0]);
+    await page.click('#st-segeberg');
     await page.click('#btn-leeren');
 
     // schmales Fenster

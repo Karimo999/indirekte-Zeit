@@ -4,161 +4,17 @@ import {
   PDFError, PDict, PName, PRef, PStream, PString, ByteWriter, writeObject, formatNumber, toHex, ascii, intOf,
 } from './core.js';
 import { zlibSync } from 'fflate';
+import { rhu, DE, Tag } from './werte.js';
 import { PDFFile } from './file.js';
-import { TextExtractor, layoutLines, FontInfo, standardWidths } from './text.js';
+import { TextExtractor, layoutLines, FontInfo, standardWidths, entfernbar, ohneText } from './text.js';
 import { bundledFont } from './fonts.js';
 import { istRechnungsSeite, nurSeiten } from './seiten.js';
 import { unterschriftsFeld, unterschriftsBereich, hatUnterschrift, unterschriftPlatz } from './unterschrift.js';
 import { unterschriftSuchen, anzeigeName } from './namen.js';
+import { namenTrennen, gemerkteFachkraft } from './fachkraft.js';
+import { istAbwesenheitsSeite, abwesenheitslisten, krankheitFuer, sgbAus, stundenVon } from './abwesenheit.js';
 
-// ---------------------------------------------------------------- Zahlen
-
-/** a/b kaufmaennisch gerundet (a >= 0, b > 0) */
-export const rhu = (a, b) => Math.floor((2 * a + b) / (2 * b));
-
-export const DE = {
-  /** "117,83" -> 11783 ; "3,8" -> 380 ; "12" -> 1200 ; "265,71 Stunden" -> 26571 (prefixOnly) */
-  parseCenti(raw, prefixOnly = false) {
-    let s = String(raw).trim();
-    if (prefixOnly) {
-      const m = /^[0-9.,-]*/.exec(s);
-      s = m ? m[0] : '';
-    } else {
-      for (const suffix of [' Stunden', ' Std.', ' Std', ' h', 'h']) {
-        if (s.endsWith(suffix)) s = s.slice(0, -suffix.length).trim();
-      }
-    }
-    if (!s) return null;
-    let neg = false;
-    if (s.startsWith('-')) { neg = true; s = s.slice(1); }
-    if (!/^[0-9][0-9.,]*$/.test(s)) return null;
-    if ((s.match(/,/g) || []).length > 1) return null;
-    let intPart = s;
-    let frac = '';
-    const c = s.indexOf(',');
-    if (c >= 0) {
-      intPart = s.slice(0, c);
-      frac = s.slice(c + 1);
-      if (!frac || !/^[0-9]+$/.test(frac)) return null;
-    } else if ((s.match(/\./g) || []).length === 1 && s.length - s.indexOf('.') - 1 !== 3) {
-      const d = s.indexOf('.');
-      intPart = s.slice(0, d);
-      frac = s.slice(d + 1);
-    }
-    const groups = intPart.split('.');
-    if (groups.length > 1 && !groups.slice(1).every((g) => g.length === 3)) return null;
-    intPart = groups.join('');
-    if (!intPart || !/^[0-9]+$/.test(intPart)) return null;
-    let centi = parseInt(intPart, 10) * 100 + parseInt((frac + '00').slice(0, 2), 10);
-    if (frac.length > 2 && parseInt(frac[2], 10) >= 5) centi += 1;
-    return neg ? -centi : centi;
-  },
-
-  /** "3:50" -> 230 Minuten */
-  parseHourMinute(raw) {
-    const m = /^\s*(\d{1,4}):(\d{2})\s*$/.exec(raw);
-    if (!m) return null;
-    const mm = parseInt(m[2], 10);
-    if (mm >= 60) return null;
-    return parseInt(m[1], 10) * 60 + mm;
-  },
-
-  /** "08:15 - 13:10" -> 295 Minuten */
-  parseTimeRange(raw) {
-    let s = String(raw).replace(/[–—]/g, '-').replace(/ bis /g, '-').replace(/Uhr/g, '');
-    const parts = s.split('-').map((x) => x.trim());
-    if (parts.length !== 2) return null;
-    const a = clock(parts[0]), b = clock(parts[1]);
-    if (a === null || b === null) return null;
-    let d = b - a;
-    if (d < 0) d += 24 * 60;
-    return d;
-  },
-
-  /** 380 -> "3,80" */
-  format(centi) {
-    const neg = centi < 0;
-    const v = Math.abs(centi);
-    return (neg ? '-' : '') + Math.floor(v / 100) + ',' + String(v % 100).padStart(2, '0');
-  },
-
-  /** 300 -> "3", 1302 -> "13,02" */
-  formatKurz(centi) {
-    let s = DE.format(centi);
-    while (s.includes(',') && s.endsWith('0')) s = s.slice(0, -1);
-    if (s.endsWith(',')) s = s.slice(0, -1);
-    return s;
-  },
-
-  formatHourMinute(minutes) {
-    const m = Math.abs(minutes);
-    return (minutes < 0 ? '-' : '') + Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0');
-  },
-
-  centiFromMinutes: (min) => rhu(min * 100, 60),
-};
-
-function clock(s) {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
-  if (!m) return null;
-  const h = parseInt(m[1], 10), mm = parseInt(m[2], 10);
-  if (h > 24 || mm >= 60) return null;
-  return h * 60 + mm;
-}
-
-// ---------------------------------------------------------------- Datum
-
-export class Tag {
-  constructor(year, month, day) { this.year = year; this.month = month; this.day = day; }
-  get key() { return this.year * 10000 + this.month * 100 + this.day; }
-  toString() { return `${String(this.day).padStart(2, '0')}.${String(this.month).padStart(2, '0')}.${this.year}`; }
-  get kurz() { return `${String(this.day).padStart(2, '0')}.${String(this.month).padStart(2, '0')}.`; }
-
-  get ordinal() {
-    const y = this.month <= 2 ? this.year - 1 : this.year;
-    const era = Math.floor((y >= 0 ? y : y - 399) / 400);
-    const yoe = y - era * 400;
-    const mp = (this.month + 9) % 12;
-    const doy = Math.floor((153 * mp + 2) / 5) + this.day - 1;
-    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
-    return era * 146097 + doe - 719468;
-  }
-
-  static daysInMonth(y, m) {
-    if ([1, 3, 5, 7, 8, 10, 12].includes(m)) return 31;
-    if ([4, 6, 9, 11].includes(m)) return 30;
-    return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28;
-  }
-
-  /** "01.09.2026 Di", "Di, 01.09.2026", "01.09.26" am Anfang eines Textes */
-  static parseAtStart(raw) {
-    let s = String(raw).trim();
-    const lm = /^[A-Za-zÄÖÜäöü]{1,3}[,. ]+/.exec(s);
-    if (lm) s = s.slice(lm[0].length);
-    else if (/^[A-Za-zÄÖÜäöü]/.test(s)) return null;
-    const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})(?!\d)/.exec(s);
-    if (!m) return null;
-    const d = parseInt(m[1], 10), mo = parseInt(m[2], 10);
-    let y = parseInt(m[3], 10);
-    if (d < 1 || d > 31 || mo < 1 || mo > 12) return null;
-    if (y < 100) y += 2000;
-    return new Tag(y, mo, d);
-  }
-
-  static parseRange(s) {
-    const n = String(s).replace(/–/g, '-').replace(/ bis /g, ' - ');
-    const parts = n.split(' - ');
-    if (parts.length !== 2) return null;
-    const a = Tag.parseAtStart(parts[0]), b = Tag.parseAtStart(parts[1]);
-    return a && b ? [a, b] : null;
-  }
-
-  static fullMonths(von, bis) {
-    if (von.day !== 1 || bis.day !== Tag.daysInMonth(bis.year, bis.month)) return null;
-    const m = (bis.year - von.year) * 12 + (bis.month - von.month) + 1;
-    return m >= 1 ? m : null;
-  }
-}
+export { rhu, DE, Tag };
 
 // ---------------------------------------------------------------- Analyse
 
@@ -190,12 +46,28 @@ export const wertText = (feld) => (feld && feld.wert ? ohneUnterstriche(feld.wer
 
 function neuerNachweis() {
   return {
-    name: null, fachkraft: null, zeitraum: null, bewilligt: null, stundenSpalte: null, stundenKopf: null, eintraege: [],
+    name: null, fachkraefte: [], zeitraum: null, bewilligt: null, stundenSpalte: null, stundenKopf: null, textSpalten: [], eintraege: [],
     direkt: null, indirekt: null, gesamt: null, ersteSeite: 0, letzteSeite: 0,
   };
 }
 const hatInhalt = (n) => n.eintraege.length > 0 || !!n.direkt || !!n.indirekt || !!n.gesamt;
 const hatSummen = (n) => !!n.indirekt || !!n.gesamt;
+
+/** Spalten rechts von den Stunden: Taetigkeit und Bemerkung */
+function textSpalten(runs) {
+  return runs.map((r, i) => ({
+    feld: /^(inhalt|tatigkeit)/.test(r.normalized) ? 'inhalt' : /^(bemerkung|kommentar)/.test(r.normalized) ? 'bemerkung' : null,
+    minX: r.minX - 4, maxX: i + 1 < runs.length ? runs[i + 1].minX - 4 : Infinity,
+  })).filter((x) => x.feld);
+}
+
+/** Taetigkeit und Bemerkung einer Tabellenzeile (auch deren Fortsetzung) uebernehmen */
+function texteErgaenzen(e, runs, spalten) {
+  for (const { feld, minX, maxX } of spalten) {
+    const t = runs.filter((r) => { const m = (r.minX + r.maxX) / 2; return m > minX && m < maxX; }).map((r) => r.text).join(' ');
+    if (t) e[feld] = `${e[feld]} ${t}`.trim();
+  }
+}
 
 export function anwesenheitstage(n) {
   const map = new Map();
@@ -245,14 +117,31 @@ function fuelle(e, runs, spalte) {
 /** Beschriftungen fuer die betreuende Person im Kopf des Nachweises */
 const FACHKRAFT_LABELS = ['betreuende fachkraft', 'fachkraft', 'betreuende person', 'betreuer', 'betreuerin', 'mitarbeiter', 'mitarbeiterin', 'mitarbeitende'];
 
+/**
+ * Gehoert die Zeile noch zum Feld „Betreuende Fachkraft“ (mehrere Namen, langer Name)? Dann steht ihr Text in derselben
+ * Spalte wie der erste Name und links daneben keine neue Beschriftung.
+ * @returns {string|null|undefined} Text der Zeile, null am Ende des Feldes, undefined bei Zeilen nur links vom Feld
+ */
+function weitereZeile(feld, line, runs) {
+  if (line.page !== feld.page || feld.y - line.y > 2.2 * feld.wert.size) return null;
+  const rechts = runs.filter((r) => r.maxX > feld.label.minX - 3);
+  if (!rechts.length) return undefined;
+  return Math.abs(rechts[0].minX - feld.wert.minX) <= 3 ? rechts[0].text : null;
+}
+
 export function analyze(lines) {
   const result = [];
   let cur = neuerNachweis();
   let tabelleAktiv = false;
+  let feld = null; // Feld „Betreuende Fachkraft“, solange weitere Zeilen dazukommen koennen
+  let namensZeilen = [];
   const abschliessen = () => {
+    cur.fachkraefte = namenTrennen(namensZeilen);
     if (hatInhalt(cur)) result.push(cur);
     cur = neuerNachweis();
     tabelleAktiv = false;
+    feld = null;
+    namensZeilen = [];
   };
 
   for (const line of lines) {
@@ -270,9 +159,15 @@ export function analyze(lines) {
     if (i >= 0 && i + 1 < runs.length && Tag.parseAtStart(runs[i + 1].text) && cur.zeitraum === null) {
       cur.zeitraum = runs[i + 1].text;
     }
+    if (feld) {
+      const text = weitereZeile(feld, line, runs);
+      if (text) { namensZeilen.push(text); feld.y = line.y; }
+      if (text === null) feld = null;
+    }
     i = norms.findIndex((n) => FACHKRAFT_LABELS.includes(n));
-    if (i >= 0 && i + 1 < runs.length && cur.fachkraft === null && !FACHKRAFT_LABELS.includes(norms[i + 1])) {
-      cur.fachkraft = runs[i + 1].text.trim();
+    if (i >= 0 && i + 1 < runs.length && !namensZeilen.length && !FACHKRAFT_LABELS.includes(norms[i + 1])) {
+      feld = { label: runs[i], wert: runs[i + 1], y: line.y, page: line.page };
+      namensZeilen = [runs[i + 1].text];
     }
     i = norms.findIndex((n) => n.startsWith('bewilligte std') || n.startsWith('bewilligte stunden') || n.startsWith('bewilligte fachleistungsstunden'));
     if (i >= 0 && i + 1 < runs.length) {
@@ -289,6 +184,7 @@ export function analyze(lines) {
       const rechts = runs.filter((r) => r.minX > kopf.maxX + 1).map((r) => r.minX);
       cur.stundenKopf = kopf;
       cur.stundenSpalte = { minX: kopf.minX - 4, maxX: (rechts.length ? Math.min(...rechts) : kopf.maxX + 60) - 2 };
+      cur.textSpalten = textSpalten(runs);
       tabelleAktiv = true;
       cur.letzteSeite = line.page;
       continue;
@@ -300,8 +196,9 @@ export function analyze(lines) {
     // Leistungszeilen (beginnen mit einem Datum)
     const tag = Tag.parseAtStart(first.text);
     if (tag) {
-      const e = { tag, stunden: null, stundenText: null, minuten: null, page: line.page, y: line.y };
+      const e = { tag, stunden: null, stundenText: null, minuten: null, inhalt: '', bemerkung: '', page: line.page, y: line.y };
       fuelle(e, runs.slice(1), cur.stundenSpalte);
+      texteErgaenzen(e, runs.slice(1), cur.textSpalten);
       const istDatenzeile = tabelleAktiv || e.minuten !== null || e.stunden !== null;
       if (istDatenzeile && !hatSummen(cur)) {
         cur.eintraege.push(e);
@@ -341,11 +238,18 @@ export function analyze(lines) {
     });
     if (summenZeile) continue;
 
-    // weitere Zeit am selben Tag ohne eigenes Datum
-    if (tabelleAktiv && cur.eintraege.length && !hatSummen(cur) && runs.some((r) => DE.parseTimeRange(r.text) !== null)) {
-      const e = { tag: cur.eintraege[cur.eintraege.length - 1].tag, stunden: null, stundenText: null, minuten: null, page: line.page, y: line.y };
-      fuelle(e, runs, cur.stundenSpalte);
-      if (e.stunden !== null || e.minuten !== null) cur.eintraege.push(e);
+    // weitere Zeit am selben Tag ohne eigenes Datum, sonst laeuft Text in einer Zelle weiter
+    const letzter = cur.eintraege[cur.eintraege.length - 1];
+    if (tabelleAktiv && letzter && !hatSummen(cur)) {
+      if (runs.some((r) => DE.parseTimeRange(r.text) !== null)) {
+        const e = { tag: letzter.tag, stunden: null, stundenText: null, minuten: null, inhalt: '', bemerkung: '', page: line.page, y: line.y };
+        fuelle(e, runs, cur.stundenSpalte);
+        texteErgaenzen(e, runs, cur.textSpalten);
+        if (e.stunden !== null || e.minuten !== null) cur.eintraege.push(e);
+      } else if (line.page === letzter.page && letzter.y - line.y <= 2.2 * first.size) {
+        texteErgaenzen(letzter, runs, cur.textSpalten);
+        letzter.y = line.y;
+      }
     }
   }
   abschliessen();
@@ -359,6 +263,7 @@ export const STANDORTE = [
     id: 'segeberg',
     name: 'Segeberg',
     kurz: '12 Minuten pro Anwesenheitstag',
+    krankTage: { VIII: 0, IX: 0 }, // Kind krank: so viele Tage im Monat duerfen trotzdem abgerechnet werden
     berechne(n) {
       const tage = anwesenheitstage(n).length;
       return { centi: tage * 20, minuten: tage * 12, formel: `${tage} ${tage === 1 ? 'Anwesenheitstag' : 'Anwesenheitstage'} × 12 Min.` };
@@ -368,6 +273,7 @@ export const STANDORTE = [
     id: 'pinneberg',
     name: 'Pinneberg',
     kurz: '20 % der direkten Stunden, höchstens 3 Std. pro Woche und 13,02 Std. im Monat',
+    krankTage: { VIII: 2, IX: 1 },
     berechne(n, direktCenti) {
       const anteil = rhu(direktCenti, 5); // 20 %
       const { grenze, text } = pinnebergGrenze(n);
@@ -380,6 +286,16 @@ export const STANDORTE = [
 ];
 
 export const standortById = (id) => STANDORTE.find((s) => s.id === id) || STANDORTE[0];
+
+/** SGB und Kreis (Standort) aus den Rechnungsseiten vor einem Nachweis; null, wenn nichts oder Widersprüchliches dasteht */
+function rechnungsAngaben(seiten) {
+  const zeilen = seiten.flatMap((s) => s.lines.map((l) => l.runs.map((r) => r.text).join(' ').replace(/\s+/g, ' ')));
+  const eindeutig = (liste) => { const x = [...new Set(liste.filter(Boolean))]; return x.length === 1 ? x[0] : null; };
+  return {
+    sgb: eindeutig(zeilen.map(sgbAus)),
+    kreis: eindeutig(zeilen.flatMap((z) => STANDORTE.filter((s) => new RegExp(`\\bKreis ${s.name}\\b`, 'i').test(z)).map((s) => s.id))),
+  };
+}
 
 /** Volle Monate: 13,02 Std. je Monat. Teilzeitraeume: 3 Std. pro Woche, anteilig (hoechstens 13,02 je Monat). */
 /** Obergrenze Pinneberg fuer einen Zeitraum: 13,02 Std. je vollem Monat, sonst 3 Std. pro Woche anteilig */
@@ -569,8 +485,9 @@ function bildObjekt(bild, upd) {
  * @param {PDFFile} file
  * @param {object[]} [linien] Tabellenlinien
  * @param {{seite:number, x:number, y:number, breite:number, hoehe:number, bild:object}[]} [bilder]
+ * @param {object[]} [weg] Texte der Seiten, die ersetzt werden (sie kommen aus dem Seiteninhalt heraus)
  */
-export function stamp(items, file, linien = [], bilder = []) {
+export function stamp(items, file, linien = [], bilder = [], weg = []) {
   if (file.isEncrypted) throw new PDFError('encrypted', 'Die PDF ist verschlüsselt bzw. geschützt');
   const pages = file.pageRefs();
   const upd = new IncrementalUpdate(file);
@@ -688,7 +605,12 @@ export function stamp(items, file, linien = [], bilder = []) {
     const suffix = upd.add(new PStream(new PDict(), ascii(ops)));
     let contents = [prefix];
     const c = pageDict.get('Contents');
-    if (c !== undefined) {
+    const wegHier = weg.filter((r) => r.page === seite);
+    if (wegHier.length) {
+      const rest = ohneText(file.contentData(pageDict, true), wegHier);
+      if (!rest) throw new PDFError('verification', 'Text nicht ersetzbar');
+      contents.push(upd.add(new PStream(new PDict([['Filter', new PName('FlateDecode')]]), zlibSync(rest, { level: 9 }))));
+    } else if (c !== undefined) {
       const rc = file.resolve(c);
       if (Array.isArray(rc)) contents = contents.concat(rc);
       else contents.push(c);
@@ -778,7 +700,7 @@ function bereichFrei(seite, x1, x2, y1, y2, reserviert = []) {
 }
 
 /**
- * Plant zwei neue Tabellenzeilen unter der Summenzeile – im Stil der vorhandenen Zeile.
+ * Plant neue Tabellenzeilen unter der Summenzeile – im Stil der vorhandenen Zeile.
  * Volle Tabellenbreite, wenn darunter Platz ist, sonst nur bis zur Stundenspalte.
  * `reserviert`: Bereiche dieser Seite, die frei bleiben (Platz fuer die Unterschrift)
  */
@@ -849,7 +771,11 @@ function einfuegePlan(n, seite, werte, reserviert = []) {
   return { texte, linien: neueLinien, breit: xEnde === xRechts };
 }
 
-function pruefe(original, ausgabe, erwartet, bilder = [], ohne = null) {
+/**
+ * Liest die fertige PDF noch einmal: Original vorne unveraendert, Werte lesbar, Unterschriften da. Wurde Text ersetzt
+ * (`weg`), muss der uebrige Text dieser Seiten (`seiten`: vorher) unveraendert am selben Platz stehen.
+ */
+function pruefe(original, ausgabe, erwartet, { bilder, ohne, weg, seiten }) {
   if (ausgabe.length <= original.length) throw new PDFError('verification', 'Ausgabe zu kurz');
   for (let i = 0; i < original.length; i++) if (ausgabe[i] !== original[i]) throw new PDFError('verification', 'Originalinhalt verändert');
   const neu = new PDFFile(ausgabe);
@@ -863,9 +789,19 @@ function pruefe(original, ausgabe, erwartet, bilder = [], ohne = null) {
     if (e.status !== 'bereit') return;
     if (wertText(n.indirekt) !== e.indirektText) throw new PDFError('verification', `indirekte Stunden nicht lesbar (${wertText(n.indirekt) || 'leer'})`);
     if (wertText(n.gesamt) !== e.gesamtText) throw new PDFError('verification', `Gesamtstunden nicht lesbar (${wertText(n.gesamt) || 'leer'})`);
+    if (e.summeNeu && wertText(n.direkt) !== e.direktText) throw new PDFError('verification', `Summe nicht lesbar (${wertText(n.direkt) || 'leer'})`);
   });
-  // Unterschriften: Bild an der geplanten Stelle
   const nah = (a, b) => Math.abs(a - b) < 0.5;
+  const texte = (s) => s.lines.flatMap((l) => l.runs);
+  for (const seite of new Set(weg.map((r) => r.page))) {
+    const neue = texte(seitenNeu[seite]);
+    const fehlt = texte(seiten[seite]).find((r) => !weg.includes(r) && !isPlatzhalter(r.text)
+      && !neue.some((x) => x.text === r.text && nah(x.minX, r.minX) && nah(x.y, r.y)));
+    if (fehlt) throw new PDFError('verification', `Text verändert (${fehlt.text})`);
+    const gleich = (a, b) => !!b && a.art === b.art && ['x1', 'y1', 'x2', 'y2'].every((k) => nah(a[k], b[k]));
+    if (!seiten[seite].grafik.every((g, k) => gleich(g, seitenNeu[seite].grafik[k]))) throw new PDFError('verification', 'Linien oder Bilder verändert');
+  }
+  // Unterschriften: Bild an der geplanten Stelle
   for (const b of bilder) {
     const s = seitenNeu[b.seite];
     const da = s && s.grafik.some((g) => g.art === 'bild' && nah(g.x1, b.x) && nah(g.y1, b.y) && nah(g.x2, b.x + b.breite) && nah(g.y2, b.y + b.hoehe));
@@ -887,6 +823,16 @@ function feldFuer(n, seiten, nachweise) {
   return null;
 }
 
+/** Angaben zum Nachweis, unter denen die Auswahl der Fachkraft gemerkt wird (siehe fachkraft.js) */
+export function auswahlFuer(n) {
+  const r = n.zeitraum ? Tag.parseRange(n.zeitraum) : null;
+  return {
+    kind: n.name || `ohne Namen ${n.zeitraum} ${n.tage.join(' ')}`,
+    monat: r ? `${r[1].year}-${String(r[1].month).padStart(2, '0')}` : '',
+    namen: n.fachkraefte,
+  };
+}
+
 /**
  * Verarbeitet eine PDF.
  * Rechnungsseiten (Kilanka „Bericht“) werden entfernt. Sind die Felder vorhanden, werden nur die Werte eingetragen.
@@ -894,13 +840,20 @@ function feldFuer(n, seiten, nachweise) {
  * Tabelle ein. Ist eine Unterschrift der Fachkraft hinterlegt, kommt sie ueber die Linie „die Richtigkeit bestätigt“.
  * @param {Uint8Array} data
  * @param {string} standortId
- * @param {{unterschriften?: {name:string, breite:number, hoehe:number, farbe:number[], alpha:Uint8Array}[]}} [optionen]
- * @returns {{nachweise: object[], ausgabe: Uint8Array|null, fehler: string|null, eintragungen: object[], entfernt: number[]}}
+ * @param {{unterschriften?: {name:string, breite:number, hoehe:number, farbe:number[], alpha:Uint8Array}[], merkliste?: object[],
+ *   abwesenheiten?: object[], vergleich?: object[], krankStunden?: object[]}} [optionen]
+ *   merkliste: wer bei mehreren Fachkraeften im Nachweis betreut hat (siehe fachkraft.js)
+ *   abwesenheiten, vergleich, krankStunden: Krankheitstage des Kindes (siehe krankheitFuer in abwesenheit.js)
+ * @returns {{nachweise: object[], ausgabe: Uint8Array|null, fehler: string|null, eintragungen: object[], entfernt: number[],
+ *   entfernteListen: number[], abwesenheiten?: object[]}}
+ *   entfernt: weggelassene Seiten (Rechnung, Abwesenheitsliste), entfernteListen: davon Abwesenheitslisten,
+ *   abwesenheiten: die Datei ist eine Abwesenheitsliste
  */
 export function verarbeite(data, standortId, optionen = {}) {
   const standort = standortById(standortId);
   const unterschriften = optionen.unterschriften || [];
-  const ergebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [] };
+  const merkliste = optionen.merkliste || [];
+  const ergebnis = { nachweise: [], ausgabe: null, fehler: null, eintragungen: [], entfernt: [], entfernteListen: [] };
   let file;
   try {
     file = new PDFFile(data);
@@ -928,18 +881,36 @@ export function verarbeite(data, standortId, optionen = {}) {
     ergebnis.fehler = 'Das ist eine Auswertung eines Zeitnachweises (von Indirekte Zeit erstellt), kein Leistungsnachweis.';
     return ergebnis;
   }
-  // Rechnungsseiten entfernen: neue Datei nur mit den uebrigen Seiten
-  if (rechnung.length && rechnung.length < seiten.length) {
-    const behalten = seiten.map((_, i) => i).filter((i) => !rechnung.includes(i));
+  // Abwesenheitsliste: eigene Datei oder Seiten im Bericht
+  const eigeneListen = abwesenheitslisten(seiten);
+  const listenSeiten = seiten.map((s, i) => (istAbwesenheitsSeite(s) ? i : -1)).filter((i) => i >= 0);
+  if (listenSeiten.length === seiten.length) {
+    if (eigeneListen.length) ergebnis.abwesenheiten = eigeneListen;
+    else ergebnis.fehler = 'Die Abwesenheitsliste konnte nicht gelesen werden (Name oder Zeitraum fehlt).';
+    return ergebnis;
+  }
+  const abwesenheiten = [...(optionen.abwesenheiten || []), ...eigeneListen];
+  // SGB und Kreis stehen auf der Rechnung direkt vor dem Nachweis
+  let ausRechnung = seiten.map((_, i) => {
+    let k = i;
+    while (k > 0 && rechnung.includes(k - 1)) k--;
+    return rechnung.includes(i) || k === i ? null : rechnungsAngaben(seiten.slice(k, i));
+  });
+  // Rechnung und Abwesenheitsliste entfernen: neue Datei nur mit den uebrigen Seiten
+  const wegSeiten = [...rechnung, ...listenSeiten].sort((a, b) => a - b);
+  if (wegSeiten.length && wegSeiten.length < seiten.length) {
+    const behalten = seiten.map((_, i) => i).filter((i) => !wegSeiten.includes(i));
     try {
-      const ohneRechnung = nurSeiten(file, behalten, seiten);
-      file = new PDFFile(ohneRechnung);
+      const rest = nurSeiten(file, behalten, seiten);
+      file = new PDFFile(rest);
       seiten = seitenDaten(file);
-      ergebnis.entfernt = rechnung.map((i) => i + 1);
+      ausRechnung = behalten.map((i) => ausRechnung[i]);
+      ergebnis.entfernt = wegSeiten.map((i) => i + 1);
+      ergebnis.entfernteListen = listenSeiten.map((i) => i + 1);
     } catch (_) {
-      ohne = new Set(rechnung);
+      ohne = new Set(wegSeiten);
     }
-  } else if (rechnung.length) ohne = new Set(rechnung);
+  } else if (wegSeiten.length) ohne = new Set(wegSeiten);
   try {
     nachweise = analyze(linesOf(file, seiten).filter((l) => !ohne || !ohne.has(l.page)));
   } catch (_) {
@@ -957,83 +928,119 @@ export function verarbeite(data, standortId, optionen = {}) {
   const eintragungen = [];
   const linien = [];
   const bilder = [];
+  const weg = []; // Texte, die ersetzt werden (Summe)
 
   // Unterschrift der Fachkraft (nur wenn Unterschriften hinterlegt sind)
   const unterschreiben = (n, r, feld, hindernisse = []) => {
     if (!unterschriften.length) return;
-    const fk = (n.fachkraft || '').trim();
-    if (!fk) { r.unterschrift = { status: 'ohneFachkraft', text: 'Im Nachweis steht keine betreuende Fachkraft, deshalb keine Unterschrift.' }; return; }
-    if (!feld) { r.unterschrift = { status: 'keinFeld', text: 'Kein Feld für die Unterschrift gefunden.' }; return; }
+    const fk = r.fachkraft;
+    if (!n.fachkraefte.length) { r.unterschrift = { status: 'ohneFachkraft', text: 'keine, im Nachweis steht keine betreuende Fachkraft' }; return; }
+    if (!feld) { r.unterschrift = { status: 'keinFeld', text: 'keine, im Nachweis ist kein Feld dafür' }; return; }
     const seite = seiten[feld.seite];
-    if (hatUnterschrift(seite, feld)) { r.unterschrift = { status: 'vorhanden', text: 'Die Unterschrift steht schon im Nachweis.' }; return; }
+    if (hatUnterschrift(seite, feld)) { r.unterschrift = { status: 'vorhanden', text: 'steht schon im Nachweis' }; return; }
+    if (!fk) { r.unterschrift = { status: 'auswahl', text: 'kommt nach der Auswahl der Fachkraft' }; return; }
     const { treffer: u, mehrdeutig } = unterschriftSuchen(fk, unterschriften);
     if (mehrdeutig.length) {
       const namen = mehrdeutig.map((x) => `„${anzeigeName(x.name)}“`).join(' und ');
-      r.unterschrift = { status: 'mehrdeutig', text: `Zu ${fk} passen mehrere Unterschriften (${namen}), deshalb keine. Bitte die falsche entfernen.` };
+      r.unterschrift = { status: 'mehrdeutig', text: `keine, zu ${fk} passen mehrere (${namen}). Bitte die falsche entfernen.` };
       return;
     }
-    if (!u) { r.unterschrift = { status: 'fehlt', text: `Keine Unterschrift für ${fk} hinterlegt.` }; return; }
+    if (!u) { r.unterschrift = { status: 'fehlt', text: `keine für ${fk} hinterlegt` }; return; }
     const platz = unterschriftPlatz(seite, feld, u, hindernisse);
-    if (!platz) { r.unterschrift = { status: 'keinPlatz', name: u.name, text: 'Über der Unterschriftslinie ist kein Platz, deshalb keine Unterschrift.' }; return; }
+    if (!platz) { r.unterschrift = { status: 'keinPlatz', name: u.name, text: 'keine, über der Linie ist kein Platz' }; return; }
     bilder.push({ ...platz, bild: u });
-    r.unterschrift = { status: 'eingefuegt', name: u.name, text: `Unterschrift eingefügt: ${anzeigeName(u.name)}` };
+    r.unterschrift = { status: 'eingefuegt', name: u.name, text: `eingefügt (${anzeigeName(u.name)})` };
   };
 
   nachweise.forEach((n, i) => {
     const tage = anwesenheitstage(n);
+    const zeitraum = (n.zeitraum && Tag.parseRange(n.zeitraum)) || (tage.length ? [tage[0], tage[tage.length - 1]] : [null, null]);
     const r = {
-      nummer: i + 1, name: n.name, fachkraft: n.fachkraft, zeitraum: n.zeitraum, bewilligt: n.bewilligt, tage: tage.map(String),
+      nummer: i + 1, name: n.name, zeitraum: n.zeitraum, von: zeitraum[0], bis: zeitraum[1], bewilligt: n.bewilligt, tage: tage.map(String), zeiten: n.eintraege,
+      kreis: null, liste: null, krankheit: null, krankText: null, summeVorher: null, summeNeu: false, zeilen: 0,
+      fachkraefte: n.fachkraefte, fachkraft: n.fachkraefte.length === 1 ? n.fachkraefte[0] : null, fachkraftAus: null,
       anzahlTage: tage.length, mehrfachTage: mehrfachTage(n).map((t) => t.kurz), eintraege: n.eintraege.length,
       direkt: null, direktText: null, indirekt: null, indirektText: null, gesamt: null, gesamtText: null,
       formel: null, status: 'bereit', fehlertext: null, hinweise: [], eingefuegt: false, unterschrift: null,
       seite: n.indirekt ? n.indirekt.label.page : n.direkt ? n.direkt.label.page : n.letzteSeite,
     };
+    // mehrere Fachkraefte im Nachweis: nicht raten, wer betreut hat, sondern die Auswahl nehmen
+    if (n.fachkraefte.length > 1) {
+      const auswahl = gemerkteFachkraft(merkliste, auswahlFuer(r));
+      if (auswahl) { r.fachkraft = auswahl.name; r.fachkraftAus = auswahl.aus; }
+    }
     const fehler = (text) => { r.status = 'fehler'; r.fehlertext = text; ergebnis.nachweise.push(r); };
 
     // Direkte Stunden: Wert aus der PDF, sonst Summe der Zeilen
     const alleMitZeit = n.eintraege.length > 0 && n.eintraege.every((e) => e.minuten !== null);
-    const zeilenExakt = alleMitZeit ? DE.centiFromMinutes(n.eintraege.reduce((s, e) => s + e.minuten, 0)) : null;
     const zeilenSumme = n.eintraege.reduce((s, e) => s + (e.stunden || 0), 0);
+    r.zeilen = alleMitZeit ? DE.centiFromMinutes(n.eintraege.reduce((s, e) => s + e.minuten, 0)) : zeilenSumme;
     const dWert = wertText(n.direkt);
-    const hm = !!(dWert && dWert.includes(':'));
-    let direkt;
-    if (dWert !== null) {
-      const hmMin = DE.parseHourMinute(dWert);
-      direkt = DE.parseCenti(dWert);
-      if (direkt === null) direkt = hmMin !== null ? DE.centiFromMinutes(hmMin) : 0;
-      r.direktText = dWert;
-      const abwExakt = zeilenExakt !== null ? Math.abs(zeilenExakt - direkt) : 0;
-      const toleranz = 0.5 * Math.max(1, n.eintraege.length) + 0.1;
-      if (n.eintraege.length && abwExakt > 1.1 && Math.abs(zeilenSumme - direkt) > toleranz) {
-        r.hinweise.push(`Die Zeilen ergeben ${DE.format(zeilenExakt !== null ? zeilenExakt : zeilenSumme)} Std., in der PDF stehen ${dWert} Std. als direkte Stunden. Verwendet wird der Wert aus der PDF.`);
-      }
-    } else {
-      direkt = zeilenExakt !== null ? zeilenExakt : zeilenSumme;
-      r.direktText = DE.format(direkt);
-      if (n.direkt) r.hinweise.push('Kein Wert bei den direkten Stunden gefunden – Summe der Zeilen verwendet.');
-    }
+    const dMinuten = dWert !== null ? DE.parseHourMinute(dWert) : null;
+    let direkt = r.zeilen;
+    if (dWert !== null) direkt = dMinuten !== null ? DE.centiFromMinutes(dMinuten) : DE.parseCenti(dWert) || 0;
+    else if (n.direkt) r.hinweise.push('Kein Wert bei den direkten Stunden gefunden – Summe der Zeilen verwendet.');
     r.direkt = direkt;
+    r.direktText = dWert !== null ? dWert : DE.format(direkt);
 
     if (!tage.length) return fehler('Keine Einträge mit Stunden gefunden.');
     if (!!n.indirekt !== !!n.gesamt) {
       return fehler(`In der PDF gibt es nur das Feld ${n.indirekt ? '„Indirekte Stunden gesamt“' : '„Gesamtstunden“'} – das andere fehlt. Bitte die Vorlage prüfen.`);
     }
 
-    const ind = standort.berechne(n, direkt);
+    // Kind krank: abrechenbare Tage kommen zur Summe dazu, nicht abrechenbare mit Stunden zaehlen fuer die indirekte Zeit nicht
+    const { kreis, sgb } = ausRechnung[n.ersteSeite] || {};
+    r.kreis = kreis || null;
+    Object.assign(r, krankheitFuer({ name: n.name, von: r.von, bis: r.bis, eintraege: n.eintraege }, abwesenheiten, standort.krankTage,
+      { sgbRechnung: sgb, vergleich: optionen.vergleich, krankStunden: optionen.krankStunden }));
+    const zusatz = r.krankheit ? r.krankheit.zusatz.reduce((s, k) => s + k.centi, 0) : 0;
+    const konflikt = new Set(r.krankheit ? r.krankheit.konflikt.map((k) => k.tag.key) : []);
+    const zaehlend = n.eintraege.filter((e) => !konflikt.has(e.tag.key));
+    const nichtErlaubt = n.eintraege.filter((e) => konflikt.has(e.tag.key)).reduce((s, e) => s + stundenVon(e), 0);
+
+    // In einer Datei, die die App schon ergaenzt hat, stecken die Krankheitstage bereits in der Summe
+    const toleranz = 0.5 * Math.max(1, n.eintraege.length) + 0.1;
+    const ausgefuellt = wertText(n.indirekt) !== null && wertText(n.gesamt) !== null;
+    const schonDrin = zusatz > 0 && ausgefuellt && Math.abs(direkt - r.zeilen - zusatz) <= toleranz;
+    if (dWert !== null && alleMitZeit && !ausgefuellt && Math.abs(r.zeilen - direkt) > 1.1 && Math.abs(zeilenSumme - direkt) > toleranz) {
+      r.hinweise.push(`Die Zeilen ergeben ${DE.format(r.zeilen)} Std., in der PDF stehen ${dWert} Std. als direkte Stunden. Verwendet wird der Wert aus der PDF.`);
+    }
+    r.direkt = direkt + (schonDrin ? 0 : zusatz);
+    r.summeNeu = r.direkt !== direkt;
+
+    const ind = standort.berechne({ ...n, eintraege: zaehlend }, r.direkt - nichtErlaubt);
     r.formel = ind.formel;
     r.indirekt = ind.centi;
-    r.gesamt = direkt + ind.centi;
-    if (hm && DE.parseHourMinute(dWert) !== null) {
-      const dm = DE.parseHourMinute(dWert);
-      const im = ind.minuten !== undefined ? ind.minuten : rhu(ind.centi * 60, 100);
+    r.gesamt = r.direkt + ind.centi;
+    const inMinuten = (centi) => rhu(centi * 60, 100);
+    const stundenText = (centi) => (dMinuten !== null ? DE.formatHourMinute(inMinuten(centi)) : DE.format(centi));
+    if (zusatz) {
+      r.krankText = stundenText(zusatz);
+      r.summeVorher = stundenText(r.direkt - zusatz);
+    }
+    if (dMinuten !== null) {
+      const dm = dMinuten + (r.summeNeu ? inMinuten(zusatz) : 0);
+      const im = ind.minuten !== undefined ? ind.minuten : inMinuten(ind.centi);
+      if (r.summeNeu) r.direktText = DE.formatHourMinute(dm);
       r.indirektText = DE.formatHourMinute(im);
       r.gesamtText = DE.formatHourMinute(dm + im);
     } else {
+      if (r.summeNeu) r.direktText = dWert !== null ? dWert.replace(/^[\d.,]+/, DE.format(r.direkt)) : DE.format(r.direkt);
       r.indirektText = DE.format(ind.centi);
-      r.gesamtText = DE.format(direkt + ind.centi);
+      r.gesamtText = DE.format(r.gesamt);
     }
     if (n.bewilligt !== null && r.gesamt > n.bewilligt) {
       r.hinweise.push(`Die Gesamtstunden (${r.gesamtText}) liegen über den bewilligten ${DE.format(n.bewilligt)} Std.`);
+    }
+
+    // neue Summe: ersetzt die alte an derselben Stelle
+    const summeEintragen = () => {
+      if (!r.summeNeu) return;
+      weg.push(n.direkt.wert);
+      eintragungen.push(platzierung(n.direkt, r.direktText, n.direkt.wert, n.direkt.label, n.stundenKopf, n.stundenSpalte));
+    };
+    if (r.summeNeu && !(n.direkt && n.direkt.wert && entfernbar(n.direkt.wert))) {
+      return fehler(`Die Summe lässt sich in dieser PDF nicht anpassen (mit den Krankheitstagen ${r.direktText} Std.) – bitte von Hand eintragen.`);
     }
 
     // Feld fuer die Unterschrift: der Platz darueber bleibt frei
@@ -1047,6 +1054,7 @@ export function verarbeite(data, standortId, optionen = {}) {
       if (plan.fehler) return fehler(plan.fehler);
       r.eingefuegt = true;
       r.seite = n.direkt.label.page;
+      summeEintragen();
       eintragungen.push(...plan.texte);
       linien.push(...plan.linien);
       ergebnis.nachweise.push(r);
@@ -1071,9 +1079,10 @@ export function verarbeite(data, standortId, optionen = {}) {
         unterschreiben(n, r, feld);
         return;
       }
-      return fehler(`Die Felder sind schon ausgefüllt (indirekt ${vi || 'leer'}, gesamt ${vg || 'leer'}) – nichts überschrieben.`);
+      return fehler(`Die Felder sind schon ausgefüllt (indirekt ${vi || 'leer'}, gesamt ${vg || 'leer'}) – nichts überschrieben. Zum Neuberechnen bitte die Datei aus Kilanka laden.`);
     }
 
+    summeEintragen();
     const vorbild = n.direkt ? n.direkt.wert : null;
     eintragungen.push(platzierung(n.indirekt, r.indirektText, vorbild, n.direkt ? n.direkt.label : null, n.stundenKopf, n.stundenSpalte));
     eintragungen.push(platzierung(n.gesamt, r.gesamtText, vorbild, n.direkt ? n.direkt.label : null, n.stundenKopf, n.stundenSpalte));
@@ -1087,15 +1096,15 @@ export function verarbeite(data, standortId, optionen = {}) {
     return ergebnis;
   }
   try {
-    const { data: out, placed } = stamp(eintragungen, file, linien, bilder);
-    pruefe(file.data, out, ergebnis.nachweise, bilder, ohne);
+    const { data: out, placed } = stamp(eintragungen, file, linien, bilder, weg);
+    pruefe(file.data, out, ergebnis.nachweise, { bilder, ohne, weg, seiten });
     ergebnis.ausgabe = out;
     ergebnis.eintragungen = placed.filter((p) => !NEUE_ZEILEN.includes(p.text));
   } catch (e) {
     ergebnis.fehler = `Die Werte konnten nicht sicher eingetragen werden (${e.message}). Die Datei wurde nicht verändert.`;
     for (const r of ergebnis.nachweise) {
       if (r.status === 'bereit') { r.status = 'fehler'; r.fehlertext = 'Nicht eingetragen.'; }
-      if (r.unterschrift && r.unterschrift.status === 'eingefuegt') r.unterschrift = { status: 'fehler', text: 'Die Unterschrift wurde nicht eingefügt.' };
+      if (r.unterschrift && r.unterschrift.status === 'eingefuegt') r.unterschrift = { status: 'fehler', text: 'wurde nicht eingefügt' };
     }
     if (ergebnis.entfernt.length) {
       ergebnis.ausgabe = file.data;

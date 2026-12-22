@@ -47,6 +47,14 @@ copyFileSync(join(F, 'unterschrift_foto.jpg'), join(UNTERSCHRIFTEN, 'Unterschrif
 const BERICHT = '/tmp/indirekte-zeit-e2e/Bericht/Bericht_Sammel.pdf';
 mkdirSync(dirname(BERICHT), { recursive: true });
 copyFileSync(join(F, '24_bericht_sammel.pdf'), BERICHT);
+// Bericht, in dem mehrere Fachkräfte stehen
+const MEHRERE = '/tmp/indirekte-zeit-e2e/Mehrere/Klara_Oktober.pdf';
+mkdirSync(dirname(MEHRERE), { recursive: true });
+copyFileSync(join(F, '26_mehrere_zeilen.pdf'), MEHRERE);
+// Kind an mehreren Tagen krank: Bericht und Abwesenheitsliste
+const KRANK = ['28_krank.pdf', 'abwesenheit_karl_viii.pdf'].map((f) => `/tmp/indirekte-zeit-e2e/Krank/${f}`);
+mkdirSync(dirname(KRANK[0]), { recursive: true });
+for (const f of KRANK) copyFileSync(join(F, f.split('/').pop()), f);
 // gespeicherte Unterschriften der App (Datenordner unter Linux) vor dem Test entfernen
 const DATENORDNER = join(process.env.XDG_DATA_HOME || join(process.env.HOME, '.local/share'), 'de.synofacio.indirektezeit');
 rmSync(join(DATENORDNER, 'unterschriften.json'), { force: true });
@@ -77,7 +85,7 @@ try {
   await wd('POST', `${S}/window/rect`, { width: 1280, height: 800 }).catch(() => {});
   await sleep(2500);
 
-  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.8.1', 'Version aus der App');
+  pruefe((await js('return document.getElementById("version").textContent')) === 'Version 1.9.0', 'Version aus der App');
   await bild('1-start.png');
   // die App merkt sich den Standort – fuer den Test immer mit Segeberg beginnen
   await js('document.getElementById("st-segeberg").click()');
@@ -186,7 +194,7 @@ try {
   if (existsSync(auswertung + '.pdf')) {
     const pdf = new Uint8Array(readFileSync(auswertung + '.pdf'));
     const text = seitenDaten(new PDFFile(pdf)).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' '))).join('\n');
-    pruefe(istBericht(pdf) && text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Indirekte Zeit 1.8.1'), 'Inhalt der Auswertung');
+    pruefe(istBericht(pdf) && text.includes('Muster, Mia') && text.includes('1,80 Std.') && text.includes('Indirekte Zeit 1.9.0'), 'Inhalt der Auswertung');
   }
   pruefe(readFileSync(EXCEL).equals(readFileSync(join(F, 'zeitnachweis_muster_mia_2026-09.xlsx'))), 'Zeitnachweis (Excel) unverändert');
   await bild('7-auswertung.png');
@@ -251,7 +259,7 @@ try {
     window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [BERICHT]);
   await sleep(2500);
   const kopf = await js('return document.getElementById("detail-kopf").innerText');
-  pruefe(kopf.includes('2 Rechnungsseiten werden weggelassen') && kopf.includes('Unterschrift eingefügt: Schulbegleiter Max'), 'Bericht: Rechnung weg, Unterschrift eingefügt');
+  pruefe(kopf.includes('Rechnung (2 Seiten)') && kopf.includes('eingefügt (Schulbegleiter Max)'), 'Bericht: Rechnung weg, Unterschrift eingefügt');
   await sleep(1500);
   await bild('10-bericht.png');
   const berichtZiel = join(ZIEL, 'Bericht ergaenzt');
@@ -266,7 +274,55 @@ try {
   } else pruefe(false, 'Bericht nicht gespeichert');
   pruefe(readFileSync(BERICHT).equals(readFileSync(join(F, '24_bericht_sammel.pdf'))), 'Bericht (Original) unverändert');
 
-  // Neustart: die Unterschriften kommen aus dem Datenordner
+  // mehrere Fachkräfte im Nachweis: erst auswählen, dann Unterschrift dieser Person
+  await js('document.getElementById("btn-leeren").click()');
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [MEHRERE]);
+  await sleep(2500);
+  const namenF = await js('return [...document.querySelectorAll("#fachkraft-wahl option")].map((o) => o.textContent)');
+  pruefe(namenF.join('|') === 'Bitte auswählen|Muster, Anna|Beispiel, Jonas|Schulbegleiter, Max', 'mehrere Fachkräfte: alle Namen zur Auswahl: ' + namenF.join(' / '));
+  await bild('11-auswahl-offen.png');
+  await js('const w = document.getElementById("fachkraft-wahl"); w.value = "Schulbegleiter, Max"; w.dispatchEvent(new Event("change", { bubbles: true }))');
+  await sleep(2500);
+  pruefe((await js('return document.getElementById("detail-kopf").innerText')).includes('eingefügt (Schulbegleiter Max)'), 'nach der Auswahl: Unterschrift eingefügt');
+  await bild('12-ausgewaehlt.png');
+  const mehrereZiel = join(ZIEL, 'Klara ergaenzt');
+  await js(`window.__TAURI__.dialog.save = async () => ${JSON.stringify(mehrereZiel)};`);
+  await js('document.getElementById("btn-speichern").click()');
+  await sleep(1500);
+  if (existsSync(mehrereZiel + '.pdf')) {
+    const [seite] = seitenDaten(new PDFFile(new Uint8Array(readFileSync(mehrereZiel + '.pdf'))));
+    pruefe(seite.grafik.filter((g) => g.art === 'bild' && g.y1 < 600).length === 1, 'gespeicherter Nachweis mit einer Unterschrift');
+  } else pruefe(false, 'Nachweis mit mehreren Fachkräften nicht gespeichert');
+
+  // Kind krank: abrechenbare Tage aus der Abwesenheitsliste, Stunden mit der Tastatur ändern
+  await js('document.getElementById("btn-leeren").click(); document.getElementById("st-pinneberg").click()');
+  await jsAsync(`const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: arguments[0], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, [KRANK]);
+  await sleep(2500);
+  const zeileK = async () => js('return [...document.querySelectorAll(".zeile")].map((z) => z.innerText.replace(/\\s*\\n+\\s*/g, " | ")).join(" / ")');
+  const krank1 = await zeileK();
+  pruefe(krank1.includes('Kind krank: 05.11., 12.11. (7,00 Std.) | 46,50 | 9,30 | 55,80'), 'Kind krank: zwei Tage zählen: ' + krank1);
+  await bild('13-krank.png');
+  const feld = Object.values(await wd('POST', `${S}/element`, { using: 'css selector', value: '#krank-2026-11-05' }))[0];
+  await wd('POST', `${S}/element/${feld}/clear`, {}).catch(() => {});
+  await sleep(500);
+  const feld2 = Object.values(await wd('POST', `${S}/element`, { using: 'css selector', value: '#krank-2026-11-05' }))[0];
+  await wd('POST', `${S}/element/${feld2}/value`, { text: '4\uE007' }); // 4 und Enter
+  await sleep(1000);
+  const krank2 = await zeileK();
+  pruefe(krank2.includes('(7,50 Std.)') && krank2.includes('56,40'), 'Stunden mit Enter übernommen (WebKit): ' + krank2);
+  const krankZiel = join(ZIEL, 'Karl ergaenzt');
+  await js(`window.__TAURI__.dialog.save = async () => ${JSON.stringify(krankZiel)};`);
+  await js('document.getElementById("btn-speichern").click()');
+  await sleep(1500);
+  if (existsSync(krankZiel + '.pdf')) {
+    const text = seitenDaten(new PDFFile(new Uint8Array(readFileSync(krankZiel + '.pdf')))).flatMap((x) => x.lines.map((l) => l.runs.map((r) => r.text).join(' ')));
+    pruefe(text.includes('Summe 47,00') && text.includes('Gesamtstunden 56,40') && !text.some((t) => /krank/i.test(t)), 'gespeicherter Nachweis: Summe angepasst, kein „Kind krank“');
+  } else pruefe(false, 'Nachweis mit Krankheitstagen nicht gespeichert');
+  await js('document.getElementById("st-segeberg").click()');
+
+  // Neustart: Unterschriften und Auswahl kommen aus dem Datenordner
   await wd('DELETE', `/session/${session}`);
   session = null;
   await sleep(1000);
@@ -275,6 +331,13 @@ try {
   await sleep(2500);
   const anzahlNeu = await wd('POST', `/session/${session}/execute/sync`, { script: 'return document.getElementById("anz-unterschriften").textContent', args: [] });
   pruefe(anzahlNeu === '2', 'nach dem Neustart: 2 Unterschriften geladen');
+  await wd('POST', `/session/${session}/execute/async`, { script: `const fertig = arguments[arguments.length - 1];
+    window.__TAURI__.event.emitTo({ kind: 'Webview', label: 'main' }, 'tauri://drag-drop', { paths: [arguments[0]], position: { x: 1, y: 1 } }).then(() => fertig('ok'));`, args: [MEHRERE] });
+  await sleep(2500);
+  const zeileNeu = await wd('POST', `/session/${session}/execute/sync`, { script: 'return document.querySelector(".zeile").innerText', args: [] });
+  pruefe(zeileNeu.includes('Fachkraft: Schulbegleiter, Max'), 'nach dem Neustart: Auswahl noch da');
+  const gespeichert = JSON.parse(readFileSync(dateiU, 'utf8'));
+  pruefe(gespeichert.krankStunden.length === 1 && gespeichert.krankStunden[0].tag === '2026-11-05' && gespeichert.krankStunden[0].centi === 400 && gespeichert.unterschriften.length === 2, 'eingetragene Stunden im Datenordner gespeichert');
 } catch (e) {
   fehler++;
   console.log('ABBRUCH:', e.message);

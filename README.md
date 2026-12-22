@@ -4,7 +4,8 @@ Desktop-App für Mac und Windows. Sie trägt in Kilanka-Leistungsnachweise (PDF)
 und die **Gesamtstunden** ein. Fehlen die beiden Zeilen in der PDF (heutiger Kilanka-Stand mit nur
 „Summe“), fügt die App sie unter „Summe“ im Stil der Tabelle ein. Ist für die betreuende Fachkraft eine
 **Unterschrift** hinterlegt, setzt die App sie über die Linie „die Richtigkeit bestätigt“. Beim „Bericht“
-aus Kilanka (Rechnung + Leistungsnachweis) lässt sie die **Rechnungsseite** weg.
+aus Kilanka (Rechnung + Leistungsnachweis) lässt sie die **Rechnungsseite** weg. War das Kind krank, rechnet sie
+mit der **Abwesenheitsliste** die Tage dazu, die trotzdem abgerechnet werden dürfen.
 
 Die Leistungsnachweise werden nur auf dem eigenen Rechner verarbeitet. Es wird nichts hochgeladen.
 
@@ -28,15 +29,38 @@ Die Links laden immer die neueste Version. Danach kommen Updates automatisch.
 Gesamtstunden = direkte Stunden aus dem Nachweis + indirekte Stunden. Alle Werte in Dezimalstunden mit
 zwei Nachkommastellen, kaufmännisch gerundet.
 
+**Kind krank:** So viele Krankheitstage dürfen im Kalendermonat trotzdem abgerechnet werden (die ersten im Monat):
+
+| Standort | SGB VIII | SGB IX |
+|---|---|---|
+| Segeberg | 0 | 0 |
+| Pinneberg | 2 Tage | 1 Tag |
+
+- Krankheitstage sind die Tage (Montag bis Freitag) mit „Krank“, „Krank SGB VIII“ oder „Krank SGB IX“ als Grund in der
+  Abwesenheitsliste. Fehlt dort das SGB, gilt das von der Rechnung. Steht es nirgends, gilt der kleinere Wert.
+- Stunden eines Krankheitstags: wie am gleichen Wochentag, an dem im Nachweis nur „Schulbegleitung“ steht (ohne
+  „Abweichende Zeit“), sonst aus einem anderen geladenen Nachweis des Kindes. Gibt es keinen solchen Tag, fragt die App.
+- Diese Stunden kommen zur Summe dazu und zählen auch für die indirekte Zeit. Im Nachweis ändert sich nur die Zahl bei
+  „Summe“, die Krankheitstage stehen nicht darin. Welche Tage es sind, zeigt die App.
+- Ferien und Feiertage kennt die App nicht: Steht dort „Krank“, 0 Stunden eintragen.
+
 ## Bedienung
 
 1. Oben den **Standort** wählen.
-2. Dateien ins Fenster ziehen oder **Dateien öffnen …**: Leistungsnachweise (PDF), Zeitnachweise der
-   Mitarbeiter (Excel), ganze Ordner oder die ZIP-Datei aus Kilanka.
+2. Dateien ins Fenster ziehen oder **Dateien öffnen …**: Leistungsnachweise oder Berichte (PDF),
+   Abwesenheitslisten der Kinder (PDF), Zeitnachweise der Mitarbeiter (Excel), ganze Ordner oder die ZIP-Datei
+   aus Kilanka. Die Reihenfolge ist egal.
 3. Reiter **Leistungsnachweise**: Werte prüfen (rechts die Vorschau), dann **Speichern …**. Bei einer Datei
    öffnet sich „Speichern unter“, bei mehreren wählst du den Ordner. Die ergänzten Dateien heißen
    `…_ergaenzt.pdf`; gibt es eine Datei dort schon, fragt die App vor dem Ersetzen. Das Original wird nie
    überschrieben.
+   - Rot steht, was noch zu klären ist. **„… noch offen“** unten links springt zum nächsten offenen Nachweis. Dateien,
+     bei denen die App noch eine Antwort braucht (Stunden, Fachkraft), werden erst danach gespeichert.
+   - Geht die Rechnung an einen anderen Kreis als den gewählten Standort, weist die App darauf hin.
+   - **Abwesenheitslisten** ordnet die App über Name und Zeitraum zu. In der Liste steht unter dem Kind, an welchen
+     Tagen es krank war und wie viele Stunden dazukommen, rechts lassen sich die Stunden je Tag ändern (leer = wieder
+     automatisch). Eingetragene Stunden merkt sich die App auf dem Rechner, ohne den Namen des Kindes. Stehen an einem
+     nicht abrechenbaren Krankheitstag Stunden im Nachweis, meldet die App das.
    - Kilanka-„Bericht“ (Rechnung vor dem Nachweis, auch mehrere hintereinander): die Rechnungsseiten
      erkennt die App am Inhalt (Rechnungsnummer, Positionstabelle) und speichert nur die Leistungsnachweise.
      Die neue Datei enthält nichts mehr von der Rechnung.
@@ -50,13 +74,19 @@ zwei Nachkommastellen, kaufmännisch gerundet.
      „die Richtigkeit bestätigt“: mittig, höchstens 28 pt hoch (wie in Kilanka), nie breiter als die Linie.
    - Steht dort schon eine Unterschrift (z. B. aus der Kilanka-App), bleibt sie unverändert.
    - Damit über der Linie Platz bleibt, gehen eingefügte Zeilen dort nur bis zur Stundenspalte.
+   - Stehen im Nachweis **mehrere Fachkräfte** (Kilanka nennt manchmal auch ehemalige), fragt die App „Wer hat
+     betreut?“. Erst nach der Auswahl kommt die Unterschrift dieser Person hinein. Die App merkt sich die Auswahl
+     je Kind auf dem Rechner (der Name des Kindes steht dabei nicht lesbar in der Datei): Sie gilt ab diesem Monat
+     weiter, bis im Nachweis eine neue Person steht, und lässt sich jederzeit ändern. In der Liste steht unter dem
+     Kind, wer ausgewählt ist.
 5. Reiter **Stundenkonto**: die indirekte Zeit je Mitarbeiter und Monat, mit Stichtag, Buchungswert und
    Bemerkung zum Kopieren. In Kilanka als manuelle Buchung eintragen: **Mitarbeiter → Konten →
    Stundenkonto → Plus**.
    - Aus Zeitnachweisen (Excel) zählen alle Einträge mit Klient (ein Eintrag mit Klient ist ein
      Klienteneinsatz). Segeberg: 12 Min. pro Eintrag mit Klient. Pinneberg: 20 % je Klient,
      Obergrenze je Klient und für den Mitarbeiter insgesamt.
-   - Aus Leistungsnachweisen zählt die betreuende Fachkraft im Nachweis. Ist für denselben Mitarbeiter und
+   - Aus Leistungsnachweisen zählt die betreuende Fachkraft im Nachweis, bei mehreren die ausgewählte. Ohne
+     Auswahl zählt der Nachweis für niemanden und die App weist darauf hin. Ist für denselben Mitarbeiter und
      Monat auch ein Zeitnachweis geladen, zählt nur der Zeitnachweis. Derselbe Nachweis in mehreren Dateien
      zählt einmal.
    - **PDF speichern …** (unten rechts, nur bei Zeitnachweisen) erstellt eine Auswertung als PDF: Ergebnis
@@ -72,9 +102,10 @@ Kilanka lässt von außen keine Buchungen zu (API und Applets können nur lesen)
 manuell: eine Buchung pro Mitarbeiter und Monat.
 
 Die Originaldatei bleibt unverändert. Die ergänzte Datei enthält das Original Byte für Byte plus eine
-angehängte Ergänzung. Nur beim Bericht mit Rechnung schreibt die App eine neue Datei mit den unveränderten
-Seiten des Leistungsnachweises. Vor dem Speichern liest die App das Ergebnis noch einmal und prüft die Werte
-und die Unterschrift.
+angehängte Ergänzung (auch eine wegen Krankheitstagen angepasste Summe steht darin). Nur beim Bericht mit Rechnung
+schreibt die App eine neue Datei mit den unveränderten Seiten des Leistungsnachweises. Vor dem Speichern liest die App
+das Ergebnis noch einmal und prüft die Werte und die Unterschrift; bei angepasster Summe auch, dass der übrige Text
+der Seite gleich geblieben ist.
 
 ## Installieren
 
@@ -119,7 +150,7 @@ npm run tauri dev # App lokal starten (braucht Rust)
 
 | Pfad | Inhalt |
 |---|---|
-| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung, Rechnungsseiten entfernen (`seiten.js`), Unterschrift setzen (`unterschrift.js`, Namen vergleichen in `namen.js`), Zeitnachweise (`zeitnachweis.js`), Auswertung als PDF (`bericht.js`) |
+| `src/engine/` | PDF lesen, Nachweise erkennen, **Regeln (`STANDORTE` in `nachweis.js`)**, Eintragen per inkrementellem Update, Selbstprüfung, Rechnungsseiten entfernen (`seiten.js`), Unterschrift setzen (`unterschrift.js`, Namen vergleichen in `namen.js`), mehrere Fachkräfte im Nachweis (`fachkraft.js`), Abwesenheitslisten und Krankheitstage (`abwesenheit.js`), Zeitnachweise (`zeitnachweis.js`), Auswertung als PDF (`bericht.js`) |
 | `src/app/` | Oberfläche (`ui.js`), Unterschrift aus Bild aufbereiten (`bild.js`), Anbindung an die Desktop-App (`desktop.js`) und Testversion (`artefakt.js`) |
 | `src-tauri/` | Desktop-Rahmen (Tauri): Dateien lesen und schreiben, Unterschriften im Datenordner der App, Updates |
 | `test/` | Testfälle (Nachbauten des Kilanka-Layouts) und erwartete Werte |
@@ -128,5 +159,6 @@ npm run tauri dev # App lokal starten (braucht Rust)
 | `.github/` | Tests bei jedem Push, Release (Installer, Signaturen, `latest.json`) und die einfachen Downloads mit festem Namen |
 | `.github/workflows/` | Tests und Release-Build |
 
-Neuer Standort: in `STANDORTE` einen Eintrag mit `id`, `name`, `kurz` und `berechne(n, direktCenti)`
-ergänzen, in `src/app/body.html` einen Knopf `st-<id>` hinzufügen, Testfall ergänzen, `npm test`.
+Neuer Standort: in `STANDORTE` einen Eintrag mit `id`, `name` (wie in „Kreis …“ auf der Rechnung), `kurz`, `krankTage`
+(abrechenbare Krankheitstage im Monat je SGB) und `berechne(n, direktCenti)` ergänzen, Testfall ergänzen, `npm test`.
+Der Knopf in der App kommt von selbst.

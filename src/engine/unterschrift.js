@@ -120,26 +120,36 @@ function ausBase64(text) {
 
 /**
  * Unterschriften als Text (JSON) zum Speichern: Name, Größe, Tintenfarbe und Deckkraft je Pixel (komprimiert).
+ * Dazu, was in der App ausgewählt oder eingetragen wurde: Fachkraft bei mehreren Namen (fachkraft.js) und Stunden
+ * für Krankheitstage (abwesenheit.js).
  * @param {{name:string, breite:number, hoehe:number, farbe:number[], alpha:Uint8Array, datum?:string}[]} liste
+ * @param {{fachkraefte?:object[], krankStunden?:object[]}} [gemerkt]
  */
-export function unterschriftenAlsText(liste) {
+export function unterschriftenAlsText(liste, { fachkraefte = [], krankStunden = [] } = {}) {
   return JSON.stringify({
     version: 1,
     unterschriften: liste.map((u) => ({
       name: u.name, breite: u.breite, hoehe: u.hoehe, farbe: u.farbe, datum: u.datum || null,
       alpha: zuBase64(zlibSync(u.alpha, { level: 9 })),
     })),
+    fachkraefte, krankStunden,
   });
+}
+
+/** Liste aus dem gespeicherten Text; leer, wenn er fehlt oder kaputt ist */
+function gespeicherteListe(text, feld) {
+  try {
+    const daten = JSON.parse(text);
+    return daten && Array.isArray(daten[feld]) ? daten[feld] : [];
+  } catch (_) {
+    return [];
+  }
 }
 
 /** Gespeicherte Unterschriften lesen; kaputte Einträge werden ausgelassen */
 export function unterschriftenAusText(text) {
-  if (!text) return [];
-  let daten;
-  try { daten = JSON.parse(text); } catch (_) { return []; }
-  const liste = daten && Array.isArray(daten.unterschriften) ? daten.unterschriften : [];
   const out = [];
-  for (const u of liste) {
+  for (const u of gespeicherteListe(text, 'unterschriften')) {
     try {
       const breite = Math.round(u.breite), hoehe = Math.round(u.hoehe);
       if (!u.name || !(breite > 0) || !(hoehe > 0)) continue;
@@ -151,4 +161,16 @@ export function unterschriftenAusText(text) {
     } catch (_) { /* Eintrag auslassen */ }
   }
   return out;
+}
+/** Gespeicherte Auswahl der Fachkräfte und Stunden für Krankheitstage lesen; kaputte Einträge werden ausgelassen */
+export function gemerktesAusText(text) {
+  const istText = (...x) => x.every((t) => typeof t === 'string');
+  return {
+    fachkraefte: gespeicherteListe(text, 'fachkraefte')
+      .filter((e) => e && istText(e.kind, e.monat, e.name) && Array.isArray(e.namen) && istText(...e.namen))
+      .map(({ kind, monat, name, namen }) => ({ kind, monat, name, namen })),
+    krankStunden: gespeicherteListe(text, 'krankStunden')
+      .filter((e) => e && istText(e.kind, e.tag) && Number.isInteger(e.centi) && e.centi >= 0)
+      .map(({ kind, tag, centi }) => ({ kind, tag, centi })),
+  };
 }

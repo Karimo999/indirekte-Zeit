@@ -471,6 +471,82 @@
    "vorhanden"
   ]
  },
+ "26_mehrere_zeilen.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 8,
+    "direkt": "40,00",
+    "indirekt": "1,60",
+    "gesamt": "41,60",
+    "fachkraft": null,
+    "pinneberg": {
+     "indirekt": "8,00",
+     "gesamt": "48,00"
+    },
+    "fachkraefte": [
+     "Muster, Anna",
+     "Beispiel, Jonas",
+     "Schulbegleiter, Max"
+    ]
+   }
+  ],
+  "entfernt": [
+   1
+  ],
+  "unterschriften": [
+   "auswahl"
+  ]
+ },
+ "27_mehrere_komma.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 10,
+    "direkt": "50,00",
+    "indirekt": "2,00",
+    "gesamt": "52,00",
+    "fachkraft": null,
+    "pinneberg": {
+     "indirekt": "10,00",
+     "gesamt": "60,00"
+    },
+    "fachkraefte": [
+     "Muster, Anna",
+     "Beispiel, Jonas",
+     "Schulbegleiter, Max"
+    ]
+   }
+  ],
+  "entfernt": [
+   1
+  ],
+  "unterschriften": [
+   "auswahl"
+  ]
+ },
+ "28_krank.pdf": {
+  "variant": "alt",
+  "nachweise": [
+   {
+    "tage": 15,
+    "direkt": "39,50",
+    "indirekt": "3,00",
+    "gesamt": "42,50",
+    "fachkraft": "Schulbegleiter, Max",
+    "pinneberg": {
+     "indirekt": "7,90",
+     "gesamt": "47,40"
+    }
+   }
+  ],
+  "entfernt": [
+   1
+  ],
+  "unterschriften": [
+   "eingefuegt"
+  ]
+ },
  "kilanka_aktuell_ohne_felder.pdf": {
   "variant": "alt",
   "nachweise": [

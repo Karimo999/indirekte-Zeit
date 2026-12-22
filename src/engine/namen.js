@@ -44,6 +44,21 @@ export const namensTeile = (text) => woerter(text).filter((t) => !istFuellwort(t
 /** Vergleichsschluessel: Reihenfolge egal („Viktoriya Anisimova“ = „Anisimova, Viktoriya“) */
 export const namensSchluessel = (text) => namensTeile(text).sort().join(' ');
 
+const kindName = (name) => String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** ist das dasselbe Kind? Kilanka schreibt den Namen in allen Dateien gleich */
+export const gleichesKind = (a, b) => !!kindName(a) && kindName(a) === kindName(b);
+
+/** Kennung eines Kindes zum Speichern. Sein Name steht damit nicht lesbar in der Datei der App. */
+export function kindKennung(name) {
+  let a = 2166136261, b = 5381;
+  for (const c of new TextEncoder().encode(kindName(name))) {
+    a = Math.imul(a ^ c, 16777619) >>> 0;
+    b = (Math.imul(b, 33) ^ c) >>> 0;
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+
 /** Name zum Anzeigen: ohne Endung, Füllwörter und Nummern („Unterschrift_Anisimova_Viktoriya (2).png“ -> „Anisimova Viktoriya“) */
 export function anzeigeName(name) {
   const teile = String(name || '').replace(ENDUNG, '').replace(/([a-zäöüß])([A-ZÄÖÜ])/g, '$1 $2')
